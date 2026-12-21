@@ -1,7 +1,21 @@
-name: Build Desktop Installers (macOS & Fedora Linux)
+name: Build macOS Installer (Apple Silicon M3)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub macOS runner (use macos-15-intel if arm64 runners are congested — still builds native M3 Apple Silicon)'
+        required: true
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+      include_linux:
+        description: 'Also build Fedora Linux RPM & AppImage'
+        required: false
+        default: false
+        type: boolean
   push:
     tags:
       - 'v*'
@@ -10,48 +24,23 @@ permissions:
   contents: write
 
 jobs:
-  build-desktop:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            args: '--bundles dmg,app'
-            name: macOS (Apple Silicon)
-          - platform: ubuntu-22.04
-            args: '--bundles rpm,appimage'
-            name: Linux (RPM & AppImage)
-
-    runs-on: ${{ matrix.platform }}
+  build-macos:
+    name: macOS Apple Silicon (.dmg)
+    runs-on: ${{ inputs.runner || 'macos-15' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Install Node.js
+      - name: Install Node.js 24
         uses: actions/setup-node@v5
         with:
           node-version: '24'
 
-      - name: Install Rust stable
+      - name: Install Rust stable (Apple Silicon target)
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Linux WebKitGTK & RPM dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libssl-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            xdg-utils \
-            curl \
-            wget \
-            file \
-            rpm
+        with:
+          targets: aarch64-apple-darwin
 
       - name: Install frontend dependencies & Tauri CLI
         run: |
@@ -105,21 +94,85 @@ jobs:
             npx tauri icon public/pwa-512x512.png
           fi
 
-      - name: Build native desktop installers
+      - name: Build native Apple Silicon macOS .dmg
+        run: npx tauri build --target aarch64-apple-darwin --bundles dmg,app
+
+      - name: Upload macOS Apple Silicon DMG
+        uses: actions/upload-artifact@v6
+        with:
+          name: PhosphorWrite-macOS-AppleSilicon-DMG
+          path: src-tauri/target/**/release/bundle/dmg/*.dmg
+
+  build-linux:
+    name: Linux (RPM & AppImage)
+    if: ${{ inputs.include_linux == true || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Node.js 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux WebKitGTK & RPM dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libssl-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils \
+            curl \
+            wget \
+            file \
+            rpm
+
+      - name: Install frontend dependencies & Tauri CLI
+        run: |
+          npm install --legacy-peer-deps
+          npm install -D @tauri-apps/cli --legacy-peer-deps
+
+      - name: Initialize & configure Tauri v2 bundle
+        run: |
+          if [ ! -d "src-tauri" ]; then
+            npx tauri init --ci \
+              --app-name "PhosphorWrite" \
+              --window-title "PhosphorWrite" \
+              --frontend-dist "../dist" \
+              --dev-url "http://localhost:3000" \
+              --before-dev-command "npm run dev" \
+              --before-build-command "npm run build"
+          fi
+          node -e '
+            const fs = require("fs");
+            const path = "src-tauri/tauri.conf.json";
+            const conf = JSON.parse(fs.readFileSync(path, "utf8"));
+            conf.productName = "PhosphorWrite";
+            conf.version = "1.0.0";
+            conf.identifier = "com.phosphorwrite.editor";
+            conf.bundle = { ...(conf.bundle || {}), active: true, targets: "all" };
+            fs.writeFileSync(path, JSON.stringify(conf, null, 2));
+          '
+          if [ -f "public/pwa-512x512.png" ]; then
+            npx tauri icon public/pwa-512x512.png
+          fi
+
+      - name: Build Fedora RPM & AppImage
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: npx tauri build ${{ matrix.args }}
+        run: npx tauri build --bundles rpm,appimage
 
-      - name: Upload macOS DMG artifact
-        if: matrix.platform == 'macos-latest'
-        uses: actions/upload-artifact@v4
-        with:
-          name: PhosphorWrite-macOS-DMG
-          path: src-tauri/target/release/bundle/dmg/*.dmg
-
-      - name: Upload Linux RPM & AppImage artifacts
-        if: matrix.platform == 'ubuntu-22.04'
-        uses: actions/upload-artifact@v4
+      - name: Upload Linux RPM & AppImage
+        uses: actions/upload-artifact@v6
         with:
           name: PhosphorWrite-Linux-Packages
           path: |
