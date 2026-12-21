@@ -73,14 +73,14 @@ echo "Using Node $(node -v), npm $(npm -v), $(rustc --version)"
 
 # 4. Project dependencies & Tauri initialization
 echo "[3/5] Installing application packages..."
-npm install
+npm install --legacy-peer-deps
 if [ ! -d "node_modules/@tauri-apps/cli" ]; then
-  npm install -D @tauri-apps/cli
+  npm install -D @tauri-apps/cli --legacy-peer-deps
 fi
 
 if [ ! -d "src-tauri" ]; then
   echo "[4/5] Initializing native Tauri v2 wrapper..."
-  npx tauri init \
+  npx tauri init --ci \
     --app-name "PhosphorWrite" \
     --window-title "PhosphorWrite" \
     --frontend-dist "../dist" \
@@ -91,9 +91,35 @@ else
   echo "[4/5] Tauri wrapper already initialized."
 fi
 
+# Ensure a valid non-default bundle identifier and crisp window defaults (Tauri v2 rejects com.tauri.dev)
+node -e '
+  const fs = require("fs");
+  const path = "src-tauri/tauri.conf.json";
+  const conf = JSON.parse(fs.readFileSync(path, "utf8"));
+  conf.productName = "PhosphorWrite";
+  conf.version = "1.0.0";
+  conf.identifier = "com.phosphorwrite.editor";
+  conf.app = conf.app || {};
+  conf.app.windows = [
+    {
+      title: "PhosphorWrite",
+      width: 1360,
+      height: 860,
+      minWidth: 390,
+      minHeight: 600,
+      resizable: true
+    }
+  ];
+  fs.writeFileSync(path, JSON.stringify(conf, null, 2));
+'
+
+if [ -f "public/pwa-512x512.png" ]; then
+  npx tauri icon public/pwa-512x512.png
+fi
+
 # 5. Compile native release bundle
 echo "[5/5] Compiling native desktop installer (first build takes 2-4 minutes)..."
-npx tauri build
+APPIMAGE_EXTRACT_AND_RUN=1 npx tauri build
 
 echo ""
 echo "Build complete!"

@@ -16,7 +16,7 @@ jobs:
       matrix:
         include:
           - platform: macos-latest
-            args: ''
+            args: '--bundles dmg,app'
             name: macOS (Apple Silicon)
           - platform: ubuntu-22.04
             args: '--bundles rpm,appimage'
@@ -26,12 +26,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: '24'
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -40,17 +40,28 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libssl-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils \
+            curl \
+            wget \
+            file \
+            rpm
 
-      - name: Install npm packages & Tauri CLI
+      - name: Install frontend dependencies & Tauri CLI
         run: |
-          npm install
-          npm install -D @tauri-apps/cli
+          npm install --legacy-peer-deps
+          npm install -D @tauri-apps/cli --legacy-peer-deps
 
-      - name: Initialize Tauri wrapper if missing
+      - name: Initialize & configure Tauri v2 bundle
         run: |
           if [ ! -d "src-tauri" ]; then
-            npx tauri init \
+            npx tauri init --ci \
               --app-name "PhosphorWrite" \
               --window-title "PhosphorWrite" \
               --frontend-dist "../dist" \
@@ -58,8 +69,45 @@ jobs:
               --before-dev-command "npm run dev" \
               --before-build-command "npm run build"
           fi
+          node -e '
+            const fs = require("fs");
+            const path = "src-tauri/tauri.conf.json";
+            const conf = JSON.parse(fs.readFileSync(path, "utf8"));
+            conf.productName = "PhosphorWrite";
+            conf.version = "1.0.0";
+            conf.identifier = "com.phosphorwrite.editor";
+            conf.build = {
+              ...(conf.build || {}),
+              frontendDist: "../dist",
+              devUrl: "http://localhost:3000",
+              beforeDevCommand: "npm run dev",
+              beforeBuildCommand: "npm run build"
+            };
+            conf.app = conf.app || {};
+            conf.app.windows = [
+              {
+                title: "PhosphorWrite",
+                width: 1360,
+                height: 860,
+                minWidth: 390,
+                minHeight: 600,
+                resizable: true
+              }
+            ];
+            conf.bundle = {
+              ...(conf.bundle || {}),
+              active: true,
+              targets: "all"
+            };
+            fs.writeFileSync(path, JSON.stringify(conf, null, 2));
+          '
+          if [ -f "public/pwa-512x512.png" ]; then
+            npx tauri icon public/pwa-512x512.png
+          fi
 
-      - name: Build native desktop bundle
+      - name: Build native desktop installers
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: npx tauri build ${{ matrix.args }}
 
       - name: Upload macOS DMG artifact
