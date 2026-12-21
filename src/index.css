@@ -1,0 +1,380 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="amber"] {
+  color-scheme: dark;
+  --bg-canvas: #090603;
+  --bg-surface: #120d06;
+  --bg-sheet: #0d0904;
+  --bg-elevated: #191208;
+  --bg-hover: #24190c;
+  --bg-active: #2e200e;
+  --border-subtle: #2d1f0d;
+  --border-strong: #5c3f18;
+  --text-primary: #ffb830;
+  --text-secondary: #cf9024;
+  --text-muted: #93641a;
+  --accent: #ffcc5c;
+  --accent-soft: rgba(255, 184, 48, 0.14);
+  --accent-fg: #0b0703;
+  --accent-secondary: #ff8c24;
+  --spell-underline: #ff5733;
+  --grammar-underline: #ffd166;
+  --danger: #ff6b4a;
+  --success: #ffb830;
+  --font-ui: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "IBM Plex Mono", ui-monospace, monospace;
+  --sheet-shadow: 0 0 0 1px rgba(255, 184, 48, 0.16), 0 12px 40px rgba(0, 0, 0, 0.55);
+  --phosphor-glow: 0 0 1px rgba(255, 184, 48, 0.35);
+}
+
+[data-theme="cyberpunk"] {
+  color-scheme: dark;
+  --bg-canvas: #07090f;
+  --bg-surface: #0e121c;
+  --bg-sheet: #0b0f17;
+  --bg-elevated: #141a29;
+  --bg-hover: #1b2438;
+  --bg-active: #212c44;
+  --border-subtle: #1e2940;
+  --border-strong: #2f4163;
+  --text-primary: #e8eef8;
+  --text-secondary: #98a8c4;
+  --text-muted: #687999;
+  --accent: #00e5ff;
+  --accent-soft: rgba(0, 229, 255, 0.12);
+  --accent-fg: #061018;
+  --accent-secondary: #ff2a85;
+  --spell-underline: #ff2a85;
+  --grammar-underline: #00e5ff;
+  --danger: #ff3b7f;
+  --success: #22d3ee;
+  --font-ui: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: "Bricolage Grotesque", "Plus Jakarta Sans", sans-serif;
+  --sheet-shadow: 0 0 0 1px rgba(0, 229, 255, 0.14), 0 16px 44px rgba(0, 0, 0, 0.6);
+  --phosphor-glow: none;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #f3f3ef;
+  --bg-surface: #fafaf7;
+  --bg-sheet: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-hover: #eae9e3;
+  --bg-active: #e2e1da;
+  --border-subtle: #e2e1db;
+  --border-strong: #c6c4bc;
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+  --accent: #1d4ed8;
+  --accent-soft: rgba(29, 78, 216, 0.09);
+  --accent-fg: #ffffff;
+  --accent-secondary: #0f766e;
+  --spell-underline: #dc2626;
+  --grammar-underline: #d97706;
+  --danger: #dc2626;
+  --success: #15803d;
+  --font-ui: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: "Bricolage Grotesque", "Plus Jakarta Sans", sans-serif;
+  --sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 12px 32px rgba(24, 24, 27, 0.07);
+  --phosphor-glow: none;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Optional authentic 1980s CRT subtle scanlines for Amber mode */
+[data-theme="amber"][data-scanlines="true"] .pw-crt-surface {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 184, 48, 0.032) 0px,
+    rgba(255, 184, 48, 0.032) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+[data-theme="amber"] .pw-crt-text {
+  text-shadow: var(--phosphor-glow);
+}
+
+/* Rich Editor Typography */
+.pw-editor-content {
+  outline: none;
+  min-height: 460px;
+  color: var(--text-primary);
+  line-height: 1.72;
+  font-size: 15.5px;
+  letter-spacing: 0.005em;
+}
+
+.pw-font-mono .pw-editor-content {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14.5px;
+  line-height: 1.78;
+}
+
+.pw-font-sans .pw-editor-content {
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.pw-font-serif .pw-editor-content {
+  font-family: "Source Serif 4", Georgia, Cambria, serif;
+  font-size: 16.5px;
+  line-height: 1.78;
+}
+
+.pw-editor-content h1 {
+  font-family: var(--font-display);
+  font-size: 1.85rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  margin-top: 0.5rem;
+  margin-bottom: 0.85rem;
+  color: var(--text-primary);
+}
+
+.pw-editor-content h2 {
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  font-weight: 600;
+  line-height: 1.32;
+  letter-spacing: -0.015em;
+  margin-top: 1.65rem;
+  margin-bottom: 0.6rem;
+  padding-bottom: 0.3rem;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.pw-editor-content h3 {
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  font-weight: 600;
+  line-height: 1.4;
+  margin-top: 1.25rem;
+  margin-bottom: 0.45rem;
+  color: var(--text-primary);
+}
+
+.pw-editor-content p {
+  margin-top: 0;
+  margin-bottom: 0.9rem;
+}
+
+.pw-editor-content ul {
+  list-style-type: disc;
+  padding-left: 1.5rem;
+  margin-bottom: 0.95rem;
+}
+
+.pw-editor-content ol {
+  list-style-type: decimal;
+  padding-left: 1.5rem;
+  margin-bottom: 0.95rem;
+}
+
+.pw-editor-content li {
+  margin-bottom: 0.35rem;
+}
+
+.pw-editor-content li > p {
+  margin-bottom: 0.25rem;
+}
+
+.pw-editor-content blockquote {
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  border-radius: 0.375rem;
+  padding: 0.75rem 1rem;
+  margin: 1rem 0;
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.pw-editor-content blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.pw-editor-content code {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 0.88em;
+  background-color: var(--bg-hover);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.25rem;
+  padding: 0.1rem 0.35rem;
+}
+
+.pw-editor-content hr {
+  border: none;
+  border-top: 1px solid var(--border-strong);
+  margin: 1.5rem 0;
+}
+
+.pw-editor-content a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.pw-editor-content mark {
+  background-color: var(--accent-soft);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.pw-editor-content p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--text-muted);
+  pointer-events: none;
+  height: 0;
+}
+
+/* Inline AI Spelling & Grammar Underlines (Non-destructive ProseMirror Decorations) */
+.pw-issue {
+  cursor: pointer;
+  border-radius: 2px;
+  transition: background-color 140ms ease;
+}
+
+.pw-issue-spelling {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--spell-underline);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+
+.pw-issue-grammar {
+  text-decoration-line: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: var(--grammar-underline);
+  text-decoration-thickness: 1.75px;
+  text-underline-offset: 3px;
+}
+
+.pw-issue:hover,
+.pw-issue-active {
+  background-color: var(--accent-soft);
+}
+
+/* Paginated Print Layout Preview */
+.pw-print-sheet {
+  width: 100%;
+  max-width: 816px; /* US Letter 8.5in @ 96dpi */
+  min-height: 1056px; /* US Letter 11in @ 96dpi */
+  margin: 1.75rem auto;
+  padding: 4.5rem 5rem;
+  background-color: var(--bg-sheet);
+  box-shadow: var(--sheet-shadow);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+}
+
+@media (max-width: 768px) {
+  .pw-print-sheet {
+    margin: 0.75rem auto;
+    padding: 1.5rem 1.25rem;
+    min-height: 540px;
+  }
+}
+
+/* Clean custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+/* Native Print Output: Crisp Black-on-White Paper, Zero UI Chrome */
+@media print {
+  @page {
+    size: letter;
+    margin: 0.85in;
+  }
+
+  html,
+  body,
+  #root {
+    background: #ffffff !important;
+    color: #000000 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .pw-print-container {
+    display: block !important;
+    overflow: visible !important;
+    height: auto !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .pw-print-sheet,
+  .pw-fluid-sheet {
+    max-width: none !important;
+    min-height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    background-image: none !important;
+  }
+
+  .pw-editor-content,
+  .pw-editor-content h1,
+  .pw-editor-content h2,
+  .pw-editor-content h3,
+  .pw-editor-content p,
+  .pw-editor-content li,
+  .pw-editor-content blockquote {
+    color: #000000 !important;
+    text-shadow: none !important;
+    border-color: #d4d4d8 !important;
+    background: transparent !important;
+  }
+
+  .pw-issue,
+  .pw-issue-spelling,
+  .pw-issue-grammar {
+    text-decoration: none !important;
+    background: transparent !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

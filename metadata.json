@@ -1,0 +1,6 @@
+{
+  "name": "PhosphorWrite",
+  "description": "Privacy-first cross-platform document editor with background AI spelling and grammar checking, gated side-by-side rewriting, hierarchical heading navigation, and Amber CRT, Cyberpunk, and Light themes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

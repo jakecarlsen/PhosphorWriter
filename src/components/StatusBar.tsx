@@ -1,0 +1,124 @@
+import React from 'react';
+import { RefreshCw } from 'lucide-react';
+import type { AiProvider, DocumentMetrics } from '../types/editor';
+
+interface StatusBarProps {
+  metrics: DocumentMetrics;
+  activeSectionTitle: string | null;
+  proofreadEnabled: boolean;
+  proofreadStatus: 'idle' | 'checking' | 'error';
+  proofreadError: string | null;
+  issueCount: number;
+  provider: AiProvider;
+  activeModel: string;
+  onRunProofreadNow: () => void;
+  onOpenFirstIssue: () => void;
+}
+
+export const StatusBar: React.FC<StatusBarProps> = ({
+  metrics,
+  activeSectionTitle,
+  proofreadEnabled,
+  proofreadStatus,
+  proofreadError,
+  issueCount,
+  provider,
+  activeModel,
+  onRunProofreadNow,
+  onOpenFirstIssue,
+}) => {
+  return (
+    <footer
+      aria-label="Document metrics"
+      className="no-print flex items-center justify-between gap-4 border-t px-4 py-1.5 text-xs shrink-0 overflow-x-auto"
+      style={{
+        backgroundColor: 'var(--bg-surface)',
+        borderColor: 'var(--border-subtle)',
+        color: 'var(--text-secondary)',
+      }}
+    >
+      {/* Left: Tabular writing metrics (clean unboxed text with typographic separators) */}
+      <div className="flex items-center gap-2.5 font-mono tabular-nums whitespace-nowrap shrink-0">
+        <span>{metrics.words.toLocaleString()} words</span>
+        <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>·</span>
+        <span>{metrics.lines.toLocaleString()} lines</span>
+        <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>·</span>
+        <span title={`${metrics.charactersNoSpaces.toLocaleString()} without spaces`}>
+          {metrics.characters.toLocaleString()} chars
+        </span>
+        <span aria-hidden="true" className="hidden sm:inline" style={{ color: 'var(--text-muted)' }}>·</span>
+        <span className="hidden sm:inline">
+          {metrics.paragraphs} {metrics.paragraphs === 1 ? 'paragraph' : 'paragraphs'}
+        </span>
+        <span aria-hidden="true" className="hidden md:inline" style={{ color: 'var(--text-muted)' }}>·</span>
+        <span className="hidden md:inline">
+          {metrics.readingTimeMinutes === 0 ? '< 1 min read' : `${metrics.readingTimeMinutes} min read`}
+        </span>
+        {activeSectionTitle && (
+          <>
+            <span aria-hidden="true" className="hidden lg:inline" style={{ color: 'var(--text-muted)' }}>·</span>
+            <span
+              className="hidden lg:inline truncate max-w-[220px]"
+              style={{ color: 'var(--text-muted)', fontFamily: 'var(--font-ui)' }}
+              title={`Current section: ${activeSectionTitle}`}
+            >
+              Section: {activeSectionTitle}
+            </span>
+          </>
+        )}
+      </div>
+
+      {/* Right: Completely silent when Proofreading is OFF (true distraction-free mode) */}
+      {proofreadEnabled && (
+        <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
+          {proofreadStatus === 'checking' && (
+            <span style={{ color: 'var(--text-muted)' }}>Checking spelling &amp; grammar...</span>
+          )}
+
+          {proofreadStatus === 'error' && proofreadError && (
+            <span
+              className="truncate max-w-[280px]"
+              style={{ color: 'var(--danger)' }}
+              title={proofreadError}
+            >
+              {proofreadError}
+            </span>
+          )}
+
+          {proofreadStatus === 'idle' && issueCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenFirstIssue}
+              className="underline underline-offset-2 cursor-pointer font-medium focus-visible:outline-2"
+              style={{ color: 'var(--accent)', outlineColor: 'var(--accent)' }}
+            >
+              {issueCount} {issueCount === 1 ? 'issue flagged' : 'issues flagged'}
+            </button>
+          )}
+
+          {proofreadStatus === 'idle' && issueCount === 0 && (
+            <span style={{ color: 'var(--text-muted)' }}>No spelling or grammar issues</span>
+          )}
+
+          <span aria-hidden="true" className="hidden sm:inline" style={{ color: 'var(--text-muted)' }}>·</span>
+          <span className="hidden sm:inline font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            {provider === 'ollama' ? `Ollama (${activeModel})` : `Cloud (${activeModel})`}
+          </span>
+
+          <button
+            type="button"
+            onClick={onRunProofreadNow}
+            disabled={proofreadStatus === 'checking'}
+            aria-label="Run spelling and grammar check now"
+            title="Check spelling & grammar now"
+            className="inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 focus-visible:outline-2"
+            style={{ color: 'var(--text-secondary)', outlineColor: 'var(--accent)' }}
+          >
+            <RefreshCw className={`w-3 h-3 ${proofreadStatus === 'checking' ? 'animate-spin' : ''}`} />
+            <span className="hidden md:inline">Check</span>
+          </button>
+        </div>
+      )}
+    </footer>
+  );
+};
