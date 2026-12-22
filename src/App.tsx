@@ -18,7 +18,9 @@ import type {
   DocumentComment,
   EditorFontChoice,
   FlatHeading,
+  HeadingLevel,
   LeftRailMode,
+  LineSpacingConfig,
   PageSetupConfig,
   ParagraphIndentConfig,
   PrintCommentsMode,
@@ -82,6 +84,9 @@ import {
   proofreadPluginKey,
 } from './extensions/proofreadPlugin';
 import { ParagraphIndent } from './extensions/paragraphIndent';
+import { ExtendedHeading } from './extensions/extendedHeading';
+import { LineSpacing } from './extensions/lineSpacing';
+import { TextBlockStyle } from './extensions/textBlockStyle';
 import { PageBreak } from './extensions/pageBreak';
 import { PaginationDecorations, paginationPluginKey } from './extensions/paginationPlugin';
 import {
@@ -94,6 +99,11 @@ import {
   hasNonZeroIndent,
   normalizeParagraphIndent,
 } from './utils/indentLogic';
+import {
+  DEFAULT_LINE_SPACING,
+  clampHeadingLevel,
+  normalizeLineSpacing,
+} from './utils/spacingLogic';
 import {
   DEFAULT_PAGE_SETUP,
   PAGE_SIZE_SPECS,
@@ -137,6 +147,7 @@ import { IssuePopover } from './components/IssuePopover';
 import { SettingsModal } from './components/SettingsModal';
 import { ExportSaveModal } from './components/ExportSaveModal';
 import { IndentationModal, type IndentApplyScope } from './components/IndentationModal';
+import type { SpacingApplyScope } from './components/LineSpacingMenu';
 import { PageSetupModal } from './components/PageSetupModal';
 import { PageMarginRuler } from './components/PageMarginRuler';
 import {
@@ -350,6 +361,8 @@ export default function App() {
   const [selectedImageMeta, setSelectedImageMeta] = useState<{ width: number; align: ImageAlign } | null>(null);
   const [activeParagraphIndent, setActiveParagraphIndent] =
     useState<ParagraphIndentConfig>(DEFAULT_PARAGRAPH_INDENT);
+  const [activeLineSpacing, setActiveLineSpacing] =
+    useState<LineSpacingConfig>(DEFAULT_LINE_SPACING);
 
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<'ai' | 'shortcuts' | 'desktop'>('ai');
@@ -543,16 +556,19 @@ export default function App() {
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
-        heading: { levels: [1, 2, 3] },
+        heading: false,
         link: {
           openOnClick: false,
           HTMLAttributes: { rel: 'noopener noreferrer', target: '_blank' },
         },
       }),
+      ExtendedHeading,
       TextAlign.configure({
         types: ['heading', 'paragraph'],
       }),
       ParagraphIndent,
+      LineSpacing,
+      TextBlockStyle,
       PageBreak,
       Highlight,
       ResizableImage.configure({
@@ -566,7 +582,7 @@ export default function App() {
       TableHeader,
       TableCell,
       Placeholder.configure({
-        placeholder: 'Begin writing... Use Heading 1, 2, and 3 to structure your outline.',
+        placeholder: 'Begin writing... Use Headings 1–8 and text styles to structure your document.',
       }),
       ProofreadDecorations.configure({
         onSelectIssue: handleSelectIssueFromEditor,
@@ -648,7 +664,7 @@ export default function App() {
       let idx = 0;
       ed.state.doc.descendants((node, pos) => {
         if (node.type.name === 'heading') {
-          const level = Math.min(3, Math.max(1, node.attrs.level || 1)) as 1 | 2 | 3;
+          const level = clampHeadingLevel(node.attrs.level || 1);
           headings.push({
             id: `h-${idx++}-${pos}`,
             level,
@@ -735,11 +751,19 @@ export default function App() {
           specialIndent: pAttrs.specialIndent,
         })
       );
+      const spacingAttrs = ed.isActive('heading') ? ed.getAttributes('heading') : pAttrs;
+      setActiveLineSpacing(
+        normalizeLineSpacing({
+          lineHeight: spacingAttrs.lineHeight,
+          spaceBeforePt: spacingAttrs.spaceBeforePt,
+          spaceAfterPt: spacingAttrs.spaceAfterPt,
+        })
+      );
       const headings: FlatHeading[] = [];
       let idx = 0;
       ed.state.doc.descendants((node, pos) => {
         if (node.type.name === 'heading') {
-          const level = Math.min(3, Math.max(1, node.attrs.level || 1)) as 1 | 2 | 3;
+          const level = clampHeadingLevel(node.attrs.level || 1);
           headings.push({
             id: `h-${idx++}-${pos}`,
             level,
@@ -789,7 +813,7 @@ export default function App() {
     let idx = 0;
     editor.state.doc.descendants((node, pos) => {
       if (node.type.name === 'heading') {
-        const level = Math.min(3, Math.max(1, node.attrs.level || 1)) as 1 | 2 | 3;
+        const level = clampHeadingLevel(node.attrs.level || 1);
         headings.push({
           id: `h-${idx++}-${pos}`,
           level,
@@ -855,15 +879,21 @@ export default function App() {
       const blocks: EstimatedDocBlock[] = [];
       editor.state.doc.forEach((node, offset) => {
         const name = node.type.name;
+        const blockSpacing = {
+          lineHeight: typeof node.attrs.lineHeight === 'number' ? node.attrs.lineHeight : null,
+          spaceBeforePt: typeof node.attrs.spaceBeforePt === 'number' ? node.attrs.spaceBeforePt : null,
+          spaceAfterPt: typeof node.attrs.spaceAfterPt === 'number' ? node.attrs.spaceAfterPt : null,
+        };
         if (name === 'pageBreak') {
           blocks.push({ type: 'pageBreak', pos: offset });
         } else if (name === 'heading') {
-          const lvl = Math.min(3, Math.max(1, Number(node.attrs.level) || 1)) as 1 | 2 | 3;
+          const lvl = clampHeadingLevel(Number(node.attrs.level) || 1);
           blocks.push({
             type: 'heading',
             headingLevel: lvl,
             textLength: node.textContent.length,
             pos: offset,
+            ...blockSpacing,
           });
         } else if (name === 'horizontalRule') {
           blocks.push({ type: 'hr', pos: offset });
@@ -897,6 +927,7 @@ export default function App() {
             type: 'paragraph',
             textLength: node.textContent.length,
             pos: offset,
+            ...blockSpacing,
           });
         }
       });
@@ -1943,6 +1974,28 @@ export default function App() {
     setActiveParagraphIndent(normalizeParagraphIndent(config));
   };
 
+  // Line & paragraph spacing (Single, 1.15, 1.5, Double, Custom + Before/After pt)
+  const handleApplyLineSpacing = (config: LineSpacingConfig, scope: SpacingApplyScope) => {
+    if (!editor) return;
+    const normalized = normalizeLineSpacing(config);
+    if (scope === 'all') {
+      editor.chain().focus().applyLineSpacingToAll(normalized).run();
+    } else {
+      editor.chain().focus().setLineSpacing(normalized).run();
+    }
+    setActiveLineSpacing(normalized);
+  };
+
+  const handleResetLineSpacing = (scope: SpacingApplyScope) => {
+    if (!editor) return;
+    if (scope === 'all') {
+      editor.chain().focus().applyLineSpacingToAll(DEFAULT_LINE_SPACING).run();
+    } else {
+      editor.chain().focus().resetLineSpacing().run();
+    }
+    setActiveLineSpacing(DEFAULT_LINE_SPACING);
+  };
+
   // Outline navigation
   const handleJumpToHeading = (pos: number, id: string) => {
     if (!editor) return;
@@ -1953,9 +2006,9 @@ export default function App() {
     }
   };
 
-  const handleInsertHeading = (level: 1 | 2 | 3) => {
+  const handleInsertHeading = (level: HeadingLevel) => {
     if (!editor) return;
-    editor.chain().focus().setHeading({ level }).run();
+    editor.chain().focus().setExtendedHeading({ level }).run();
   };
 
   const handleUpdatePageSetup = useCallback(
@@ -2236,7 +2289,12 @@ export default function App() {
         return;
       }
 
+      if (e.altKey) {
+        return;
+      }
+
       const key = e.key.toLowerCase();
+      const digitMatch = e.code.match(/^Digit([0-8])$/);
       if (key === 'o' && !e.shiftKey) {
         e.preventDefault();
         void handleOpenDocument();
@@ -2249,10 +2307,10 @@ export default function App() {
       } else if (key === 'p' && !e.shiftKey) {
         e.preventDefault();
         handleOpenPrintModal('none');
-      } else if (key === 'm' && e.altKey && !e.shiftKey) {
+      } else if (key === 'm' && e.shiftKey) {
         e.preventDefault();
         handleOpenCommentComposer();
-      } else if (key === 'm' && e.shiftKey) {
+      } else if (key === 'l' && e.shiftKey) {
         e.preventDefault();
         setCommentsOpen((prev) => !prev);
       } else if (key === 'f' && !e.shiftKey) {
@@ -2274,18 +2332,14 @@ export default function App() {
         e.preventDefault();
         setSettingsInitialTab('shortcuts');
         setSettingsOpen(true);
-      } else if (key === '1' && editor) {
+      } else if (editor && ((/^[1-8]$/.test(key) && !e.shiftKey) || (e.shiftKey && digitMatch && digitMatch[1] !== '0'))) {
         e.preventDefault();
-        editor.chain().focus().setHeading({ level: 1 }).run();
-      } else if (key === '2' && editor) {
+        const rawLevel = e.shiftKey && digitMatch ? Number(digitMatch[1]) : Number(key);
+        const level = clampHeadingLevel(rawLevel);
+        editor.chain().focus().setExtendedHeading({ level }).run();
+      } else if (editor && ((key === '0' && !e.shiftKey) || (e.shiftKey && digitMatch?.[1] === '0'))) {
         e.preventDefault();
-        editor.chain().focus().setHeading({ level: 2 }).run();
-      } else if (key === '3' && editor) {
-        e.preventDefault();
-        editor.chain().focus().setHeading({ level: 3 }).run();
-      } else if (key === '0' && editor) {
-        e.preventDefault();
-        editor.chain().focus().setParagraph().run();
+        editor.chain().focus().setParagraphTextStyle('body').run();
       }
     };
 
@@ -2664,6 +2718,7 @@ export default function App() {
           commentsOpen={commentsOpen}
           openCommentCount={openCommentCount}
           hasCustomIndent={hasNonZeroIndent(activeParagraphIndent)}
+          activeLineSpacing={activeLineSpacing}
           onChangeTheme={setTheme}
           onChangeFont={setFontChoice}
           onSetPrintLayout={(paged) => setPrintLayout(paged)}
@@ -2688,6 +2743,8 @@ export default function App() {
           onOpenInsertImage={() => setInsertImageModalOpen(true)}
           onOpenInsertTable={() => setInsertTableModalOpen(true)}
           onOpenIndentModal={handleOpenIndentModal}
+          onApplyLineSpacing={handleApplyLineSpacing}
+          onResetLineSpacing={handleResetLineSpacing}
         />
       )}
 

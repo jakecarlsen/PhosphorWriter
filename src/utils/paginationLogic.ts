@@ -1,4 +1,4 @@
-import type { EditorFontChoice, PageSetupConfig } from '../types/editor';
+import type { EditorFontChoice, HeadingLevel, PageSetupConfig } from '../types/editor';
 import { DPI, getPageLayoutPx, getPaperDimensionsIn, normalizePageSetup } from './pageSetupLogic';
 
 /** Visual desk gap (px) separating consecutive physical pages in Paged View */
@@ -188,7 +188,10 @@ export interface EstimatedDocBlock {
     | 'hr'
     | 'pageBreak';
   textLength?: number;
-  headingLevel?: 1 | 2 | 3;
+  headingLevel?: HeadingLevel;
+  lineHeight?: number | null;
+  spaceBeforePt?: number | null;
+  spaceAfterPt?: number | null;
   itemCount?: number;
   rowCount?: number;
   widthPercent?: number;
@@ -231,13 +234,27 @@ export function estimatePaginationForSetup(
       continue;
     }
 
-    let blockHeightPx = bodyLineHeightPx + 16;
+    const effectiveLineFactor =
+      typeof block.lineHeight === 'number' && block.lineHeight >= 0.8 && block.lineHeight <= 4.0
+        ? block.lineHeight
+        : 1.75;
+    const blockLineHeightPx = 16.5 * effectiveLineFactor;
+    const extraMarginPx =
+      (typeof block.spaceBeforePt === 'number' ? block.spaceBeforePt * (96 / 72) : 0) +
+      (typeof block.spaceAfterPt === 'number' ? block.spaceAfterPt * (96 / 72) : 16);
+
+    let blockHeightPx = blockLineHeightPx + extraMarginPx;
 
     if (block.type === 'heading') {
       const level = block.headingLevel ?? 1;
-      const charW = level === 1 ? avgCharWidthPx * 1.65 : level === 2 ? avgCharWidthPx * 1.3 : avgCharWidthPx * 1.1;
-      const lineH = level === 1 ? 42 : level === 2 ? 32 : 27;
-      const marginV = level === 1 ? 16 : level === 2 ? 36 : 28;
+      const charScale =
+        level === 1 ? 1.65 : level === 2 ? 1.3 : level === 3 ? 1.12 : level <= 5 ? 1.02 : 0.92;
+      const charW = avgCharWidthPx * charScale;
+      const baseLineH =
+        level === 1 ? 42 : level === 2 ? 32 : level === 3 ? 27 : level <= 5 ? 24 : 21;
+      const lineH =
+        typeof block.lineHeight === 'number' ? baseLineH * (block.lineHeight / 1.35) : baseLineH;
+      const marginV = level === 1 ? 16 : level === 2 ? 36 : level === 3 ? 28 : 20;
       const charsPerLine = Math.max(10, Math.floor(contentWidthPx / charW));
       const lines = Math.max(1, Math.ceil((block.textLength ?? 1) / charsPerLine));
       blockHeightPx = lines * lineH + marginV;
@@ -259,11 +276,11 @@ export function estimatePaginationForSetup(
     } else if (block.type === 'blockquote') {
       const charsPerLine = Math.max(16, Math.floor((contentWidthPx - 36) / avgCharWidthPx));
       const lines = Math.max(1, Math.ceil((block.textLength ?? 1) / charsPerLine));
-      blockHeightPx = lines * bodyLineHeightPx + 36;
+      blockHeightPx = lines * blockLineHeightPx + 36;
     } else {
       const charsPerLine = Math.max(18, Math.floor(contentWidthPx / avgCharWidthPx));
       const lines = Math.max(1, Math.ceil((block.textLength ?? 0) / charsPerLine));
-      blockHeightPx = lines * bodyLineHeightPx + 16;
+      blockHeightPx = lines * blockLineHeightPx + extraMarginPx;
     }
 
     if (usedHeightPx > 0 && usedHeightPx + blockHeightPx > contentHeightPx) {

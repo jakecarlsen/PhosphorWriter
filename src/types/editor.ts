@@ -4,6 +4,27 @@ export type AiProvider = 'embedded' | 'ollama' | 'cloud';
 
 export type EditorFontChoice = 'mono' | 'crt' | 'sans' | 'serif';
 
+export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
+export type ParagraphTextStyle =
+  | 'body'
+  | 'title'
+  | 'subtitle'
+  | 'lead'
+  | 'caption'
+  | 'footnote'
+  | 'callout'
+  | 'epigraph';
+
+export interface LineSpacingConfig {
+  /** CSS unitless line-height multiplier (e.g. 1.0, 1.15, 1.5, 2.0, or custom 0.8–4.0); null = theme default */
+  lineHeight: number | null;
+  /** Paragraph spacing before in pt (0–72); null = theme default */
+  spaceBeforePt: number | null;
+  /** Paragraph spacing after in pt (0–72); null = theme default */
+  spaceAfterPt: number | null;
+}
+
 export type SpecialIndentType = 'none' | 'first-line' | 'hanging';
 
 export interface ParagraphIndentConfig {
@@ -122,7 +143,7 @@ export interface WriterDocument {
 
 export interface FlatHeading {
   id: string;
-  level: 1 | 2 | 3;
+  level: HeadingLevel;
   text: string;
   pos: number;
 }

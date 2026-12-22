@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink, PanelLeftClose } from 'lucide-react';
-import type { OutlineNode } from '../types/editor';
+import type { HeadingLevel, OutlineNode } from '../types/editor';
 
 interface OutlinePaneContentProps {
   nodes: OutlineNode[];
@@ -8,7 +8,7 @@ interface OutlinePaneContentProps {
   compactHeader?: boolean;
   isDetachedView?: boolean;
   onJumpToHeading: (pos: number, id: string) => void;
-  onInsertHeading: (level: 1 | 2 | 3) => void;
+  onInsertHeading: (level: HeadingLevel) => void;
   onDetach?: () => void;
   onRedock?: () => void;
 }
@@ -39,7 +39,7 @@ const OutlineTreeItem: React.FC<OutlineTreeItemProps> = ({
       <div
         className="flex items-center gap-1 rounded transition-colors pr-1.5"
         style={{
-          paddingLeft: `${depth * 14 + 6}px`,
+          paddingLeft: `${Math.min(depth, 6) * 10 + 6}px`,
           backgroundColor: isActive ? 'var(--accent-soft)' : 'transparent',
         }}
       >
@@ -76,8 +76,8 @@ const OutlineTreeItem: React.FC<OutlineTreeItemProps> = ({
           className="flex-1 text-left py-1.5 text-xs truncate cursor-pointer focus-visible:outline-2"
           style={{
             color: isActive ? 'var(--accent)' : 'var(--text-primary)',
-            fontWeight: node.level === 1 ? 600 : node.level === 2 ? 500 : 400,
-            opacity: isActive ? 1 : node.level === 3 ? 0.85 : 0.95,
+            fontWeight: node.level <= 1 ? 600 : node.level <= 3 ? 500 : 400,
+            opacity: isActive ? 1 : node.level >= 6 ? 0.78 : node.level >= 4 ? 0.85 : 0.95,
             outlineColor: 'var(--accent)',
           }}
           title={node.text}
@@ -188,7 +188,7 @@ export const OutlinePaneContent: React.FC<OutlinePaneContentProps> = ({
         {nodes.length === 0 ? (
           <div className="px-2 py-3 space-y-3">
             <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-              Add Heading 1, 2, or 3 elements to build a collapsible document structure.
+              Add Heading 1–8 elements to build a collapsible document structure.
             </p>
             <div className="flex items-center gap-1.5">
               {([1, 2, 3] as const).map((lvl) => (

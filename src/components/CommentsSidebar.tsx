@@ -204,7 +204,7 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
             type="button"
             onClick={onOpenComposer}
             aria-label="Add new note"
-            title="Add note to selection or cursor (Ctrl/Cmd+Alt+M)"
+            title="Add note to selection or cursor (Ctrl/Cmd+Shift+M)"
             className="inline-flex items-center gap-1 px-2 h-7 text-xs font-medium rounded border cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2"
             style={{
               backgroundColor: 'var(--accent)',
@@ -601,7 +601,7 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
             </p>
             <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
               {allComments.length === 0
-                ? 'Select any phrase and press Ctrl/Cmd+Alt+M (or click Add) to attach a color-coded note.'
+                ? 'Select any phrase and press Ctrl/Cmd+Shift+M (or click Add) to attach a color-coded note.'
                 : 'Try clearing your search text or switching back to All notes.'}
             </p>
             {allComments.length > 0 && (searchQuery || categoryFilter !== 'all' || statusFilter !== 'all') && (

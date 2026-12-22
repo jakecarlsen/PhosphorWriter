@@ -31,7 +31,9 @@ import {
   Undo2,
   Wand2,
 } from 'lucide-react';
-import type { EditorFontChoice, ThemeMode } from '../types/editor';
+import type { EditorFontChoice, LineSpacingConfig, ThemeMode } from '../types/editor';
+import { TextStylePicker } from './TextStylePicker';
+import { LineSpacingMenu, type SpacingApplyScope } from './LineSpacingMenu';
 
 interface FormatToolbarProps {
   editor: Editor | null;
@@ -46,6 +48,7 @@ interface FormatToolbarProps {
   commentsOpen: boolean;
   openCommentCount: number;
   hasCustomIndent: boolean;
+  activeLineSpacing: LineSpacingConfig;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeFont: (font: EditorFontChoice) => void;
   onSetPrintLayout: (paged: boolean) => void;
@@ -62,6 +65,8 @@ interface FormatToolbarProps {
   onOpenInsertImage: () => void;
   onOpenInsertTable: () => void;
   onOpenIndentModal: () => void;
+  onApplyLineSpacing: (config: LineSpacingConfig, scope: SpacingApplyScope) => void;
+  onResetLineSpacing: (scope: SpacingApplyScope) => void;
 }
 
 interface ToolbarBtnProps {
@@ -88,7 +93,7 @@ const ToolbarBtn: React.FC<ToolbarBtnProps> = ({
     aria-label={label}
     aria-pressed={active}
     title={title || label}
-    className="inline-flex items-center justify-center w-6 h-7 rounded transition-colors shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed focus-visible:outline-2"
+    className="inline-flex items-center justify-center w-[23px] h-7 rounded transition-colors shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed focus-visible:outline-2"
     style={{
       backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
       color: active ? 'var(--accent)' : 'var(--text-secondary)',
@@ -120,6 +125,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   commentsOpen,
   openCommentCount,
   hasCustomIndent,
+  activeLineSpacing,
   onChangeTheme,
   onChangeFont,
   onSetPrintLayout,
@@ -136,28 +142,9 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onOpenInsertImage,
   onOpenInsertTable,
   onOpenIndentModal,
+  onApplyLineSpacing,
+  onResetLineSpacing,
 }) => {
-  const currentHeading = editor?.isActive('heading', { level: 1 })
-    ? 'h1'
-    : editor?.isActive('heading', { level: 2 })
-      ? 'h2'
-      : editor?.isActive('heading', { level: 3 })
-        ? 'h3'
-        : 'p';
-
-  const handleHeadingChange = (value: string) => {
-    if (!editor) return;
-    if (value === 'p') {
-      editor.chain().focus().setParagraph().run();
-    } else if (value === 'h1') {
-      editor.chain().focus().setHeading({ level: 1 }).run();
-    } else if (value === 'h2') {
-      editor.chain().focus().setHeading({ level: 2 }).run();
-    } else if (value === 'h3') {
-      editor.chain().focus().setHeading({ level: 3 }).run();
-    }
-  };
-
   return (
     <div
       role="toolbar"
@@ -189,23 +176,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
 
         <Divider />
 
-        <select
-          aria-label="Paragraph style"
-          value={currentHeading}
-          onChange={(e) => handleHeadingChange(e.target.value)}
-          className="h-7 px-1 text-xs rounded border cursor-pointer focus-visible:outline-2"
-          style={{
-            backgroundColor: 'var(--bg-elevated)',
-            borderColor: 'var(--border-subtle)',
-            color: 'var(--text-primary)',
-            outlineColor: 'var(--accent)',
-          }}
-        >
-          <option value="p">Body</option>
-          <option value="h1">H1</option>
-          <option value="h2">H2</option>
-          <option value="h3">H3</option>
-        </select>
+        <TextStylePicker editor={editor} />
 
         <select
           aria-label="Editor typeface"
@@ -305,6 +276,11 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         >
           <IndentIncrease className="w-3.5 h-3.5" />
         </ToolbarBtn>
+        <LineSpacingMenu
+          activeSpacing={activeLineSpacing}
+          onApplySpacing={onApplyLineSpacing}
+          onResetSpacing={onResetLineSpacing}
+        />
 
         <Divider />
 
@@ -375,7 +351,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         </ToolbarBtn>
         <ToolbarBtn
           label="Add comment"
-          title="Add note to selection or cursor (Ctrl/Cmd+Alt+M)"
+          title="Add note to selection or cursor (Ctrl/Cmd+Shift+M)"
           onClick={onAddComment}
         >
           <MessageSquarePlus className="w-3.5 h-3.5" />
@@ -388,7 +364,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               ? `Notes (${openCommentCount} open)`
               : 'Toggle notes panel'
           }
-          title="Show or hide document notes (Ctrl/Cmd+Shift+M)"
+          title="Show or hide document notes (Ctrl/Cmd+Shift+L)"
           onClick={onToggleComments}
           className="inline-flex items-center gap-1 px-1.5 h-7 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums focus-visible:outline-2"
           style={{
@@ -418,7 +394,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               ? 'Background AI spelling & grammar is ON (click for distraction-free mode)'
               : 'Proofreading is OFF — distraction-free writing'
           }
-          className="inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: proofreadEnabled ? 'var(--accent-soft)' : 'transparent',
             borderColor: proofreadEnabled ? 'var(--accent)' : 'var(--border-subtle)',
@@ -436,7 +412,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           aria-pressed={editPassActive}
           onClick={onToggleEditPass}
           title="Long Editing Pass: start at your cursor and roll forward a few paragraphs at a time (Ctrl/Cmd+Shift+E)"
-          className="inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: editPassActive ? 'var(--accent)' : 'transparent',
             borderColor: editPassActive ? 'var(--accent)' : 'var(--border-subtle)',
@@ -455,7 +431,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           aria-checked={rewriteAllowed}
           onClick={onToggleRewriteAllowed}
           title="Grant explicit permission for AI rewriting and open the revision prompt bar"
-          className="inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: rewriteAllowed ? 'var(--accent)' : 'var(--bg-elevated)',
             borderColor: rewriteAllowed ? 'var(--accent)' : 'var(--border-strong)',
@@ -484,7 +460,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
             aria-pressed={!printLayout}
             title="Pageless view — continuous canvas with dotted manual page break markers"
             onClick={() => onSetPrintLayout(false)}
-            className="px-1.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+            className="px-1.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
             style={{
               backgroundColor: !printLayout ? 'var(--accent)' : 'transparent',
               color: !printLayout ? 'var(--accent-fg)' : 'var(--text-secondary)',
@@ -498,7 +474,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
             aria-pressed={printLayout}
             title="Paged view — physical page dimensions, adjustable margins, and live page breaks"
             onClick={() => onSetPrintLayout(true)}
-            className="px-1.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+            className="px-1.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
             style={{
               backgroundColor: printLayout ? 'var(--accent)' : 'transparent',
               color: printLayout ? 'var(--accent-fg)' : 'var(--text-secondary)',
@@ -552,7 +528,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
                 aria-pressed={active}
                 title={item.title}
                 onClick={() => onChangeTheme(item.id)}
-                className="px-1.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+                className="px-1.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
                 style={{
                   backgroundColor: active ? 'var(--accent)' : 'transparent',
                   color: active ? 'var(--accent-fg)' : 'var(--text-secondary)',

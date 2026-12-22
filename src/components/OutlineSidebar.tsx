@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, X } from 'lucide-react';
-import type { OutlineNode } from '../types/editor';
+import type { HeadingLevel, OutlineNode } from '../types/editor';
 
 interface OutlineSidebarProps {
   nodes: OutlineNode[];
@@ -8,7 +8,7 @@ interface OutlineSidebarProps {
   isOpen: boolean;
   onCloseMobile: () => void;
   onJumpToHeading: (pos: number, id: string) => void;
-  onInsertHeading: (level: 1 | 2 | 3) => void;
+  onInsertHeading: (level: HeadingLevel) => void;
 }
 
 interface OutlineTreeItemProps {
@@ -37,7 +37,7 @@ const OutlineTreeItem: React.FC<OutlineTreeItemProps> = ({
       <div
         className="flex items-center gap-1 rounded transition-colors pr-1.5"
         style={{
-          paddingLeft: `${depth * 14 + 6}px`,
+          paddingLeft: `${Math.min(depth, 6) * 10 + 6}px`,
           backgroundColor: isActive ? 'var(--accent-soft)' : 'transparent',
         }}
       >
@@ -74,8 +74,8 @@ const OutlineTreeItem: React.FC<OutlineTreeItemProps> = ({
           className="flex-1 text-left py-1.5 text-xs truncate cursor-pointer focus-visible:outline-2"
           style={{
             color: isActive ? 'var(--accent)' : 'var(--text-primary)',
-            fontWeight: node.level === 1 ? 600 : node.level === 2 ? 500 : 400,
-            opacity: isActive ? 1 : node.level === 3 ? 0.85 : 0.95,
+            fontWeight: node.level <= 1 ? 600 : node.level <= 3 ? 500 : 400,
+            opacity: isActive ? 1 : node.level >= 6 ? 0.78 : node.level >= 4 ? 0.85 : 0.95,
             outlineColor: 'var(--accent)',
           }}
           title={node.text}

@@ -1,6 +1,12 @@
 import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
-import type { PageSetupConfig, ParagraphIndentConfig } from '../types/editor';
+import type {
+  HeadingLevel,
+  LineSpacingConfig,
+  PageSetupConfig,
+  ParagraphIndentConfig,
+  ParagraphTextStyle,
+} from '../types/editor';
 import { htmlToMarkdown, sanitizeHtmlForEditor } from './documentLogic';
 import {
   buildIndentInlineStyle,
@@ -8,6 +14,14 @@ import {
   normalizeParagraphIndent,
   parseIndentFromHtmlAttrs,
 } from './indentLogic';
+import {
+  buildSpacingInlineStyle,
+  clampHeadingLevel,
+  hasCustomSpacing,
+  normalizeLineSpacing,
+  normalizeParagraphTextStyle,
+  parseSpacingFromHtmlAttrs,
+} from './spacingLogic';
 import { base64ToUint8Array, uint8ArrayToBase64 } from './nativeFileBridge';
 import {
   PAGE_SIZE_SPECS,
@@ -79,9 +93,16 @@ export interface DocTableCell {
 }
 
 export type DocBlock =
-  | { type: 'heading'; level: 1 | 2 | 3; runs: DocInlineRun[] }
-  | { type: 'paragraph'; runs: DocInlineRun[]; indent?: ParagraphIndentConfig }
+  | { type: 'heading'; level: HeadingLevel; runs: DocInlineRun[]; spacing?: LineSpacingConfig }
+  | {
+      type: 'paragraph';
+      runs: DocInlineRun[];
+      indent?: ParagraphIndentConfig;
+      spacing?: LineSpacingConfig;
+      textStyle?: ParagraphTextStyle;
+    }
   | { type: 'blockquote'; runs: DocInlineRun[] }
+  | { type: 'code-block'; text: string }
   | { type: 'list-item'; ordered: boolean; index: number; runs: DocInlineRun[] }
   | { type: 'table'; rows: DocTableCell[][] }
   | {
@@ -305,7 +326,7 @@ export function parseHtmlToBlocks(html: string): DocBlock[] {
   const blocks: DocBlock[] = [];
   const clean = normalizeExternalPageBreaksHtml(html.replace(/\r\n/g, '\n'));
   const blockRegex =
-    /<div\b[^>]*data-type="page-break"[^>]*>[\s\S]*?<\/div>|<hr\b[^>]*data-type="page-break"[^>]*\/?>|<(table)((?:\s[^>]*)?)>([\s\S]*?)<\/table>|<(h1|h2|h3|p|blockquote|ul|ol)((?:\s[^>]*)?)>([\s\S]*?)<\/\4>|<img\b([^>]*?)\/?>|<hr\s*\/?>/gi;
+    /<div\b[^>]*data-type="page-break"[^>]*>[\s\S]*?<\/div>|<hr\b[^>]*data-type="page-break"[^>]*\/?>|<div\b([^>]*data-heading-level="[1-8]"[^>]*)>([\s\S]*?)<\/div>|<pre(?:\s[^>]*)?>([\s\S]*?)<\/pre>|<(table)((?:\s[^>]*)?)>([\s\S]*?)<\/table>|<(h[1-8]|p|blockquote|ul|ol)((?:\s[^>]*)?)>([\s\S]*?)<\/\7>|<img\b([^>]*?)\/?>|<hr\s*\/?>/gi;
 
   let match: RegExpExecArray | null;
   while ((match = blockRegex.exec(clean)) !== null) {
@@ -320,29 +341,56 @@ export function parseHtmlToBlocks(html: string): DocBlock[] {
       continue;
     }
 
-    if (match[1] && match[1].toLowerCase() === 'table') {
-      const rows = parseHtmlTableRows(match[3] || '');
+    if (typeof match[1] === 'string' && typeof match[2] === 'string') {
+      const attrs = match[1];
+      const inner = match[2];
+      const lvlRaw = attrs.match(/\bdata-heading-level\s*=\s*"([1-8])"/i)?.[1];
+      const level = clampHeadingLevel(lvlRaw ? Number(lvlRaw) : 7);
+      const runs = parseInlineRuns(inner);
+      if (runs.some((r) => r.text.trim())) {
+        const spacing = parseSpacingFromHtmlAttrs(attrs);
+        blocks.push(spacing ? { type: 'heading', level, runs, spacing } : { type: 'heading', level, runs });
+      }
+      continue;
+    }
+
+    if (typeof match[3] === 'string') {
+      const codeInner = match[3]
+        .replace(/^<code(?:\s[^>]*)?>/i, '')
+        .replace(/<\/code>$/i, '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<[^>]+>/g, '');
+      const decoded = decodeXmlEntities(codeInner).replace(/\n$/, '');
+      if (decoded.trim()) {
+        blocks.push({ type: 'code-block', text: decoded });
+      }
+      continue;
+    }
+
+    if (match[4] && match[4].toLowerCase() === 'table') {
+      const rows = parseHtmlTableRows(match[6] || '');
       if (rows.length > 0) {
         blocks.push({ type: 'table', rows });
       }
       continue;
     }
 
-    if (typeof match[7] === 'string' && /^<img/i.test(full)) {
-      const imgBlock = parseImgTagToBlock(match[7]);
+    if (typeof match[10] === 'string' && /^<img/i.test(full)) {
+      const imgBlock = parseImgTagToBlock(match[10]);
       if (imgBlock) blocks.push(imgBlock);
       continue;
     }
 
-    const tag = (match[4] || '').toLowerCase();
-    const attrs = match[5] || '';
-    const inner = match[6] || '';
+    const tag = (match[7] || '').toLowerCase();
+    const attrs = match[8] || '';
+    const inner = match[9] || '';
 
-    if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
-      const level = Number(tag.slice(1)) as 1 | 2 | 3;
+    if (/^h[1-8]$/.test(tag)) {
+      const level = clampHeadingLevel(Number(tag.slice(1)));
       const runs = parseInlineRuns(inner);
       if (runs.some((r) => r.text.trim())) {
-        blocks.push({ type: 'heading', level, runs });
+        const spacing = parseSpacingFromHtmlAttrs(attrs);
+        blocks.push(spacing ? { type: 'heading', level, runs, spacing } : { type: 'heading', level, runs });
       }
     } else if (tag === 'blockquote') {
       const stripped = inner.replace(/<\/?p[^>]*>/gi, ' ');
@@ -374,7 +422,16 @@ export function parseHtmlToBlocks(html: string): DocBlock[] {
       const runs = parseInlineRuns(withoutImgs);
       if (runs.some((r) => r.text.trim())) {
         const indent = parseIndentFromHtmlAttrs(attrs);
-        blocks.push(indent ? { type: 'paragraph', runs, indent } : { type: 'paragraph', runs });
+        const spacing = parseSpacingFromHtmlAttrs(attrs);
+        const rawTextStyle = attrs.match(/\bdata-text-style\s*=\s*"([^"]+)"/i)?.[1];
+        const textStyle = rawTextStyle ? normalizeParagraphTextStyle(rawTextStyle) : undefined;
+        blocks.push({
+          type: 'paragraph',
+          runs,
+          ...(indent ? { indent } : {}),
+          ...(spacing ? { spacing } : {}),
+          ...(textStyle && textStyle !== 'body' ? { textStyle } : {}),
+        });
       }
     }
   }
@@ -457,7 +514,24 @@ export async function buildDocxBytes(
         return `<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="A0A0A0"/></w:pBdr><w:spacing w:before="160" w:after="160"/></w:pPr></w:p>`;
       }
       if (block.type === 'heading') {
-        return `<w:p><w:pPr><w:pStyle w:val="Heading${block.level}"/></w:pPr>${renderDocxRuns(block.runs)}</w:p>`;
+        const sp = block.spacing && hasCustomSpacing(block.spacing) ? normalizeLineSpacing(block.spacing) : null;
+        const spParts: string[] = [];
+        if (sp?.spaceBeforePt !== null && sp?.spaceBeforePt !== undefined) {
+          spParts.push(`w:before="${Math.round(sp.spaceBeforePt * 20)}"`);
+        }
+        if (sp?.spaceAfterPt !== null && sp?.spaceAfterPt !== undefined) {
+          spParts.push(`w:after="${Math.round(sp.spaceAfterPt * 20)}"`);
+        }
+        if (sp?.lineHeight !== null && sp?.lineHeight !== undefined) {
+          spParts.push(`w:line="${Math.round(sp.lineHeight * 240)}" w:lineRule="auto"`);
+        }
+        const spXml = spParts.length > 0 ? `<w:spacing ${spParts.join(' ')}/>` : '';
+        return `<w:p><w:pPr><w:pStyle w:val="Heading${block.level}"/>${spXml}</w:pPr>${renderDocxRuns(block.runs)}</w:p>`;
+      }
+      if (block.type === 'code-block') {
+        return `<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F4F4F4"/><w:ind w:left="360" w:right="360"/><w:spacing w:before="120" w:after="120" w:line="264" w:lineRule="auto"/></w:pPr>${renderDocxRuns([
+          { text: block.text, code: true },
+        ])}</w:p>`;
       }
       if (block.type === 'blockquote') {
         return `<w:p><w:pPr><w:ind w:left="720"/><w:pBdr><w:left w:val="single" w:sz="12" w:space="10" w:color="888888"/></w:pBdr><w:spacing w:before="120" w:after="120"/></w:pPr>${renderDocxRuns(
@@ -561,7 +635,32 @@ ${rowsXml}
           indXml = `<w:ind ${indAttrs.join(' ')}/>`;
         }
       }
-      return `<w:p><w:pPr>${indXml}<w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr>${renderDocxRuns(block.runs)}</w:p>`;
+      const sp = block.spacing && hasCustomSpacing(block.spacing) ? normalizeLineSpacing(block.spacing) : null;
+      const beforeTwips = sp?.spaceBeforePt !== null && sp?.spaceBeforePt !== undefined ? Math.round(sp.spaceBeforePt * 20) : null;
+      const afterTwips = sp?.spaceAfterPt !== null && sp?.spaceAfterPt !== undefined ? Math.round(sp.spaceAfterPt * 20) : 160;
+      const lineTwips = sp?.lineHeight !== null && sp?.lineHeight !== undefined ? Math.round(sp.lineHeight * 240) : 276;
+      const spacingXml = `<w:spacing${beforeTwips !== null ? ` w:before="${beforeTwips}"` : ''} w:after="${afterTwips}" w:line="${lineTwips}" w:lineRule="auto"/>`;
+
+      let pStyleXml = '';
+      let extraPPr = '';
+      let styledRuns = block.runs;
+      if (block.textStyle === 'title') {
+        pStyleXml = '<w:pStyle w:val="Title"/>';
+      } else if (block.textStyle === 'subtitle') {
+        pStyleXml = '<w:pStyle w:val="Subtitle"/>';
+      } else if (block.textStyle === 'caption') {
+        pStyleXml = '<w:pStyle w:val="Caption"/>';
+        styledRuns = block.runs.map((r) => ({ ...r, italic: true }));
+      } else if (block.textStyle === 'footnote') {
+        pStyleXml = '<w:pStyle w:val="FootnoteText"/>';
+      } else if (block.textStyle === 'callout') {
+        extraPPr = '<w:shd w:val="clear" w:color="auto" w:fill="F4F4F4"/><w:pBdr><w:top w:val="single" w:sz="4" w:space="6" w:color="CCCCCC"/><w:bottom w:val="single" w:sz="4" w:space="6" w:color="CCCCCC"/><w:left w:val="single" w:sz="4" w:space="8" w:color="CCCCCC"/><w:right w:val="single" w:sz="4" w:space="8" w:color="CCCCCC"/></w:pBdr>';
+      } else if (block.textStyle === 'epigraph') {
+        extraPPr = '<w:jc w:val="right"/>';
+        styledRuns = block.runs.map((r) => ({ ...r, italic: true }));
+      }
+
+      return `<w:p><w:pPr>${pStyleXml}${indXml}${extraPPr}${spacingXml}</w:pPr>${renderDocxRuns(styledRuns)}</w:p>`;
     })
     .join('\n');
 
@@ -625,6 +724,30 @@ ${imageRelsXml ? `${imageRelsXml}\n` : ''}</Relationships>`
       <w:sz w:val="24"/>
     </w:rPr>
   </w:style>
+  <w:style w:type="paragraph" w:styleId="Title">
+    <w:name w:val="Title"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="120" w:after="180"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="52"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Subtitle">
+    <w:name w:val="Subtitle"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:after="200"/></w:pPr>
+    <w:rPr><w:sz w:val="30"/><w:color w:val="555555"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Caption">
+    <w:name w:val="Caption"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:spacing w:after="140"/></w:pPr>
+    <w:rPr><w:i/><w:sz w:val="20"/><w:color w:val="555555"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="FootnoteText">
+    <w:name w:val="footnote text"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:spacing w:after="100"/></w:pPr>
+    <w:rPr><w:sz w:val="19"/><w:color w:val="555555"/></w:rPr>
+  </w:style>
   <w:style w:type="paragraph" w:styleId="Heading1">
     <w:name w:val="heading 1"/>
     <w:basedOn w:val="Normal"/>
@@ -641,7 +764,37 @@ ${imageRelsXml ? `${imageRelsXml}\n` : ''}</Relationships>`
     <w:name w:val="heading 3"/>
     <w:basedOn w:val="Normal"/>
     <w:pPr><w:keepNext/><w:spacing w:before="200" w:after="100"/><w:outlineLvl w:val="2"/></w:pPr>
-    <w:rPr><w:b/><w:sz w:val="26"/></w:rPr>
+    <w:rPr><w:b/><w:sz w:val="28"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading4">
+    <w:name w:val="heading 4"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="180" w:after="80"/><w:outlineLvl w:val="3"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="25"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading5">
+    <w:name w:val="heading 5"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="160" w:after="70"/><w:outlineLvl w:val="4"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="23"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading6">
+    <w:name w:val="heading 6"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="140" w:after="60"/><w:outlineLvl w:val="5"/></w:pPr>
+    <w:rPr><w:b/><w:caps/><w:sz w:val="21"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading7">
+    <w:name w:val="heading 7"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="120" w:after="60"/><w:outlineLvl w:val="6"/></w:pPr>
+    <w:rPr><w:b/><w:caps/><w:sz w:val="20"/><w:color w:val="444444"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading8">
+    <w:name w:val="heading 8"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="120" w:after="50"/><w:outlineLvl w:val="7"/></w:pPr>
+    <w:rPr><w:b/><w:caps/><w:sz w:val="18"/><w:color w:val="555555"/></w:rPr>
   </w:style>
 </w:styles>`
   );
@@ -699,28 +852,62 @@ export async function buildOdtBytes(
   zip.file('mimetype', 'application/vnd.oasis.opendocument.text', { compression: 'STORE' });
 
   const autoStylesMap = new Map<string, { name: string; propsXml: string }>();
-  const getOdtIndentStyleName = (indent?: ParagraphIndentConfig): string => {
-    if (!indent || !hasNonZeroIndent(indent)) return 'Text_20_body';
+  const getOdtParagraphStyleName = (
+    indent?: ParagraphIndentConfig,
+    spacing?: LineSpacingConfig,
+    textStyle?: ParagraphTextStyle
+  ): string => {
+    const parentStyle =
+      textStyle === 'title'
+        ? 'Title'
+        : textStyle === 'subtitle'
+        ? 'Subtitle'
+        : textStyle === 'caption'
+        ? 'P_Caption'
+        : textStyle === 'footnote'
+        ? 'P_Footnote'
+        : textStyle === 'callout'
+        ? 'P_Callout'
+        : textStyle === 'epigraph'
+        ? 'P_Epigraph'
+        : 'Text_20_body';
+
+    const hasInd = Boolean(indent && hasNonZeroIndent(indent));
+    const hasSp = Boolean(spacing && hasCustomSpacing(spacing));
+    if (!hasInd && !hasSp) return parentStyle;
+
     const norm = normalizeParagraphIndent(indent);
-    const key = `${norm.leftIndent}|${norm.rightIndent}|${norm.specialType}|${norm.specialIndent}`;
+    const normSp = normalizeLineSpacing(spacing);
+    const key = `${parentStyle}|${norm.leftIndent}|${norm.rightIndent}|${norm.specialType}|${norm.specialIndent}|${normSp.lineHeight ?? ''}|${normSp.spaceBeforePt ?? ''}|${normSp.spaceAfterPt ?? ''}`;
     const existing = autoStylesMap.get(key);
     if (existing) return existing.name;
 
-    const name = `P_Indent_${autoStylesMap.size + 1}`;
+    const name = `P_Auto_${autoStylesMap.size + 1}`;
     const attrs: string[] = [];
-    if (norm.specialType === 'hanging' && norm.specialIndent > 0) {
-      const totalLeft = Math.round((norm.leftIndent + norm.specialIndent) * 100) / 100;
-      attrs.push(`fo:margin-left="${totalLeft}in"`);
-      attrs.push(`fo:text-indent="-${norm.specialIndent}in"`);
-    } else {
-      if (norm.leftIndent > 0) attrs.push(`fo:margin-left="${norm.leftIndent}in"`);
-      if (norm.specialType === 'first-line' && norm.specialIndent > 0) {
-        attrs.push(`fo:text-indent="${norm.specialIndent}in"`);
+    if (hasInd) {
+      if (norm.specialType === 'hanging' && norm.specialIndent > 0) {
+        const totalLeft = Math.round((norm.leftIndent + norm.specialIndent) * 100) / 100;
+        attrs.push(`fo:margin-left="${totalLeft}in"`);
+        attrs.push(`fo:text-indent="-${norm.specialIndent}in"`);
+      } else {
+        if (norm.leftIndent > 0) attrs.push(`fo:margin-left="${norm.leftIndent}in"`);
+        if (norm.specialType === 'first-line' && norm.specialIndent > 0) {
+          attrs.push(`fo:text-indent="${norm.specialIndent}in"`);
+        }
       }
+      if (norm.rightIndent > 0) attrs.push(`fo:margin-right="${norm.rightIndent}in"`);
     }
-    if (norm.rightIndent > 0) attrs.push(`fo:margin-right="${norm.rightIndent}in"`);
+    if (normSp.lineHeight !== null) {
+      attrs.push(`fo:line-height="${Math.round(normSp.lineHeight * 100)}%"`);
+    }
+    if (normSp.spaceBeforePt !== null) {
+      attrs.push(`fo:margin-top="${normSp.spaceBeforePt}pt"`);
+    }
+    if (normSp.spaceAfterPt !== null) {
+      attrs.push(`fo:margin-bottom="${normSp.spaceAfterPt}pt"`);
+    }
 
-    const propsXml = `    <style:style style:name="${name}" style:family="paragraph" style:parent-style-name="Text_20_body">\n      <style:paragraph-properties ${attrs.join(' ')}/>\n    </style:style>`;
+    const propsXml = `    <style:style style:name="${name}" style:family="paragraph" style:parent-style-name="${parentStyle}">\n      <style:paragraph-properties ${attrs.join(' ')}/>\n    </style:style>`;
     autoStylesMap.set(key, { name, propsXml });
     return name;
   };
@@ -739,6 +926,10 @@ export async function buildOdtBytes(
     } else if (block.type === 'heading') {
       bodyParts.push(
         `<text:h text:style-name="Heading_20_${block.level}" text:outline-level="${block.level}">${renderOdtRuns(block.runs)}</text:h>`
+      );
+    } else if (block.type === 'code-block') {
+      bodyParts.push(
+        `<text:p text:style-name="P_CodeBlock">${escapeXml(block.text).replace(/\n/g, '<text:line-break/>')}</text:p>`
       );
     } else if (block.type === 'blockquote') {
       bodyParts.push(
@@ -787,7 +978,7 @@ export async function buildOdtBytes(
         `<text:p text:style-name="P_Img_${block.align}"><draw:frame draw:name="Image${imgCounter}" text:anchor-type="as-char" svg:width="${targetW}in" svg:height="${targetH}in"><draw:image xlink:href="${picPath}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame></text:p>`
       );
     } else {
-      const pStyle = getOdtIndentStyleName(block.indent);
+      const pStyle = getOdtParagraphStyleName(block.indent, block.spacing, block.textStyle);
       bodyParts.push(
         `<text:p text:style-name="${pStyle}">${renderOdtRuns(block.runs)}</text:p>`
       );
@@ -833,6 +1024,14 @@ ${picManifestEntries ? `${picManifestEntries}\n` : ''}</manifest:manifest>`
     <style:style style:name="Text_20_body" style:display-name="Text body" style:family="paragraph" style:parent-style-name="Standard">
       <style:paragraph-properties fo:margin-bottom="0.14in" fo:line-height="130%"/>
     </style:style>
+    <style:style style:name="Title" style:display-name="Title" style:family="paragraph" style:parent-style-name="Standard">
+      <style:paragraph-properties fo:margin-top="0.1in" fo:margin-bottom="0.16in" fo:keep-with-next="always"/>
+      <style:text-properties fo:font-size="24pt" fo:font-weight="bold"/>
+    </style:style>
+    <style:style style:name="Subtitle" style:display-name="Subtitle" style:family="paragraph" style:parent-style-name="Standard">
+      <style:paragraph-properties fo:margin-bottom="0.18in" fo:keep-with-next="always"/>
+      <style:text-properties fo:font-size="14.5pt" fo:color="#555555"/>
+    </style:style>
     <style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="1">
       <style:paragraph-properties fo:margin-top="0.25in" fo:margin-bottom="0.14in" fo:keep-with-next="always"/>
       <style:text-properties fo:font-size="20pt" fo:font-weight="bold"/>
@@ -843,7 +1042,46 @@ ${picManifestEntries ? `${picManifestEntries}\n` : ''}</manifest:manifest>`
     </style:style>
     <style:style style:name="Heading_20_3" style:display-name="Heading 3" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="3">
       <style:paragraph-properties fo:margin-top="0.16in" fo:margin-bottom="0.08in" fo:keep-with-next="always"/>
-      <style:text-properties fo:font-size="13pt" fo:font-weight="bold"/>
+      <style:text-properties fo:font-size="14pt" fo:font-weight="bold"/>
+    </style:style>
+    <style:style style:name="Heading_20_4" style:display-name="Heading 4" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="4">
+      <style:paragraph-properties fo:margin-top="0.14in" fo:margin-bottom="0.07in" fo:keep-with-next="always"/>
+      <style:text-properties fo:font-size="12.5pt" fo:font-weight="bold"/>
+    </style:style>
+    <style:style style:name="Heading_20_5" style:display-name="Heading 5" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="5">
+      <style:paragraph-properties fo:margin-top="0.12in" fo:margin-bottom="0.06in" fo:keep-with-next="always"/>
+      <style:text-properties fo:font-size="11.5pt" fo:font-weight="bold"/>
+    </style:style>
+    <style:style style:name="Heading_20_6" style:display-name="Heading 6" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="6">
+      <style:paragraph-properties fo:margin-top="0.1in" fo:margin-bottom="0.05in" fo:keep-with-next="always"/>
+      <style:text-properties fo:font-size="10.5pt" fo:font-weight="bold" fo:text-transform="uppercase"/>
+    </style:style>
+    <style:style style:name="Heading_20_7" style:display-name="Heading 7" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="7">
+      <style:paragraph-properties fo:margin-top="0.09in" fo:margin-bottom="0.04in" fo:keep-with-next="always"/>
+      <style:text-properties fo:font-size="10pt" fo:font-weight="bold" fo:text-transform="uppercase"/>
+    </style:style>
+    <style:style style:name="Heading_20_8" style:display-name="Heading 8" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="8">
+      <style:paragraph-properties fo:margin-top="0.08in" fo:margin-bottom="0.04in" fo:keep-with-next="always"/>
+      <style:text-properties fo:font-size="9.5pt" fo:font-weight="bold" fo:text-transform="uppercase"/>
+    </style:style>
+    <style:style style:name="P_Caption" style:family="paragraph" style:parent-style-name="Standard">
+      <style:paragraph-properties fo:margin-bottom="0.12in"/>
+      <style:text-properties fo:font-size="10pt" fo:font-style="italic" fo:color="#555555"/>
+    </style:style>
+    <style:style style:name="P_Footnote" style:family="paragraph" style:parent-style-name="Standard">
+      <style:paragraph-properties fo:margin-bottom="0.08in"/>
+      <style:text-properties fo:font-size="9.5pt" fo:color="#555555"/>
+    </style:style>
+    <style:style style:name="P_Callout" style:family="paragraph" style:parent-style-name="Standard">
+      <style:paragraph-properties fo:background-color="#f4f4f4" fo:border="0.5pt solid #cccccc" fo:padding="0.1in" fo:margin-top="0.1in" fo:margin-bottom="0.1in"/>
+    </style:style>
+    <style:style style:name="P_Epigraph" style:family="paragraph" style:parent-style-name="Standard">
+      <style:paragraph-properties fo:text-align="end" fo:margin-left="1in" fo:margin-top="0.1in" fo:margin-bottom="0.14in"/>
+      <style:text-properties fo:font-style="italic"/>
+    </style:style>
+    <style:style style:name="P_CodeBlock" style:family="paragraph" style:parent-style-name="Standard">
+      <style:paragraph-properties fo:background-color="#f4f4f4" fo:padding="0.08in" fo:margin-top="0.1in" fo:margin-bottom="0.1in"/>
+      <style:text-properties fo:font-family="Courier New" fo:font-size="10pt"/>
     </style:style>
     <style:style style:name="Quotations" style:family="paragraph" style:parent-style-name="Standard">
       <style:paragraph-properties fo:margin-left="0.5in" fo:margin-right="0.5in" fo:margin-top="0.12in" fo:margin-bottom="0.12in"/>
@@ -959,9 +1197,21 @@ export async function buildEpubBytes(
     'OEBPS/styles.css',
     `body { font-family: Georgia, "Times New Roman", serif; line-height: 1.65; margin: 1.2em; color: #1a1a1a; }
 h1 { font-size: 1.75em; line-height: 1.25; margin: 1.2em 0 0.7em; page-break-after: avoid; }
-h2 { font-size: 1.35em; line-height: 1.3; margin: 1.2em 0 0.5em; page-break-after: avoid; }
-h3 { font-size: 1.12em; line-height: 1.35; margin: 1em 0 0.4em; page-break-after: avoid; }
+h2 { font-size: 1.38em; line-height: 1.3; margin: 1.15em 0 0.5em; page-break-after: avoid; }
+h3 { font-size: 1.16em; line-height: 1.35; margin: 1em 0 0.4em; page-break-after: avoid; }
+h4 { font-size: 1.05em; line-height: 1.38; margin: 0.9em 0 0.35em; page-break-after: avoid; }
+h5 { font-size: 0.96em; line-height: 1.4; margin: 0.85em 0 0.3em; page-break-after: avoid; }
+h6, .h7, .h8 { font-size: 0.88em; line-height: 1.42; font-weight: bold; text-transform: uppercase; letter-spacing: 0.04em; margin: 0.8em 0 0.25em; page-break-after: avoid; }
+.h8 { font-size: 0.8em; color: #555; }
 p { margin: 0 0 0.85em; }
+p.text-title { font-size: 2.1em; font-weight: bold; line-height: 1.2; margin: 0.4em 0 0.5em; }
+p.text-subtitle { font-size: 1.25em; color: #555; margin: 0 0 1em; }
+p.text-lead { font-size: 1.14em; line-height: 1.7; }
+p.text-caption { font-size: 0.85em; font-style: italic; color: #555; }
+p.text-footnote { font-size: 0.82em; color: #555; }
+p.text-callout { background: #f5f5f5; border: 1px solid #ccc; padding: 0.7em 0.9em; margin: 1em 0; }
+p.text-epigraph { font-style: italic; text-align: right; margin: 1em 0 1.2em 2em; color: #444; }
+pre { font-family: monospace; font-size: 0.88em; background: #f5f5f5; border: 1px solid #ccc; padding: 0.7em; white-space: pre-wrap; margin: 1em 0; }
 blockquote { margin: 1em 1.5em; padding-left: 0.9em; border-left: 2px solid #888; font-style: italic; }
 ul, ol { margin: 0.6em 0 0.9em; padding-left: 1.5em; }
 li { margin-bottom: 0.3em; }
@@ -1070,7 +1320,15 @@ img { max-width: 100%; height: auto; }`
       } else if (block.type === 'hr') {
         htmlParts.push('<hr/>');
       } else if (block.type === 'heading') {
-        htmlParts.push(`<h${block.level}>${renderXhtmlRuns(block.runs)}</h${block.level}>`);
+        const spStyle = block.spacing ? buildSpacingInlineStyle(block.spacing) : '';
+        const styleAttr = spStyle ? ` style="${escapeXml(spStyle)}"` : '';
+        if (block.level <= 6) {
+          htmlParts.push(`<h${block.level}${styleAttr}>${renderXhtmlRuns(block.runs)}</h${block.level}>`);
+        } else {
+          htmlParts.push(`<p class="h${block.level}"${styleAttr}>${renderXhtmlRuns(block.runs)}</p>`);
+        }
+      } else if (block.type === 'code-block') {
+        htmlParts.push(`<pre><code>${escapeXml(block.text)}</code></pre>`);
       } else if (block.type === 'blockquote') {
         htmlParts.push(`<blockquote><p>${renderXhtmlRuns(block.runs)}</p></blockquote>`);
       } else if (block.type === 'table') {
@@ -1101,9 +1359,18 @@ img { max-width: 100%; height: auto; }`
           htmlParts.push(`<p><em>[Image: ${escapeXml(block.alt)}]</em></p>`);
         }
       } else {
-        const inlineStyle = block.indent ? buildIndentInlineStyle(block.indent) : '';
-        const styleAttr = inlineStyle ? ` style="${escapeXml(inlineStyle)}"` : '';
-        htmlParts.push(`<p${styleAttr}>${renderXhtmlRuns(block.runs)}</p>`);
+        const styleChunks: string[] = [];
+        if (block.indent) {
+          const indStyle = buildIndentInlineStyle(block.indent);
+          if (indStyle) styleChunks.push(indStyle);
+        }
+        if (block.spacing) {
+          const spStyle = buildSpacingInlineStyle(block.spacing);
+          if (spStyle) styleChunks.push(spStyle);
+        }
+        const styleAttr = styleChunks.length > 0 ? ` style="${escapeXml(styleChunks.join('; '))}"` : '';
+        const classAttr = block.textStyle && block.textStyle !== 'body' ? ` class="text-${block.textStyle}"` : '';
+        htmlParts.push(`<p${classAttr}${styleAttr}>${renderXhtmlRuns(block.runs)}</p>`);
       }
     }
     closeList();
@@ -1355,24 +1622,63 @@ export function buildPdfBytes(
       continue;
     }
 
+    if (block.type === 'code-block') {
+      const fontSize = 9.5;
+      const lineHeight = 13.5;
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(fontSize);
+      doc.setTextColor(30, 30, 30);
+      const rawLines = block.text.split('\n');
+      const wrapped: string[] = [];
+      for (const rl of rawLines) {
+        const parts = rl ? (doc.splitTextToSize(rl, contentWidth - 20) as string[]) : [''];
+        wrapped.push(...parts);
+      }
+      const boxHeight = wrapped.length * lineHeight + 14;
+      ensureSpace(boxHeight + 8);
+      doc.setFillColor(246, 246, 246);
+      doc.setDrawColor(180, 180, 180);
+      doc.rect(marginLeft, y - 8, contentWidth, boxHeight, 'FD');
+      for (const line of wrapped) {
+        doc.text(line, marginLeft + 10, y + 3);
+        y += lineHeight;
+      }
+      y += 14;
+      continue;
+    }
+
     const plain = runsPlainText(block.runs).trim();
     if (!plain) continue;
 
     if (block.type === 'heading') {
-      const fontSize = block.level === 1 ? 20 : block.level === 2 ? 15 : 12.5;
-      const lineHeight = fontSize * 1.35;
-      const spaceBefore = block.level === 1 ? 18 : 14;
+      const headingFontSizes: Record<HeadingLevel, number> = {
+        1: 20,
+        2: 15.5,
+        3: 13.5,
+        4: 12.2,
+        5: 11.2,
+        6: 10.4,
+        7: 9.8,
+        8: 9.2,
+      };
+      const fontSize = headingFontSizes[block.level];
+      const sp = block.spacing ? normalizeLineSpacing(block.spacing) : null;
+      const lineMult = sp?.lineHeight ?? 1.35;
+      const lineHeight = fontSize * lineMult;
+      const spaceBefore = sp?.spaceBeforePt ?? (block.level === 1 ? 18 : block.level <= 3 ? 13 : 10);
+      const spaceAfter = sp?.spaceAfterPt ?? 6;
       doc.setFont('times', 'bold');
       doc.setFontSize(fontSize);
       doc.setTextColor(20, 20, 20);
-      const lines = doc.splitTextToSize(plain, contentWidth) as string[];
-      ensureSpace(spaceBefore + lines.length * lineHeight + 10);
+      const renderedText = block.level >= 6 ? plain.toUpperCase() : plain;
+      const lines = doc.splitTextToSize(renderedText, contentWidth) as string[];
+      ensureSpace(spaceBefore + lines.length * lineHeight + spaceAfter);
       if (y > marginTop) y += spaceBefore;
       for (const line of lines) {
         doc.text(line, marginLeft, y);
         y += lineHeight;
       }
-      y += 6;
+      y += spaceAfter;
       continue;
     }
 
@@ -1416,16 +1722,51 @@ export function buildPdfBytes(
       continue;
     }
 
-    // Standard body paragraph (supports custom Left/Right/First-Line/Hanging indentation)
-    const allBold = block.runs.length > 0 && block.runs.every((r) => !r.text.trim() || r.bold);
-    const allItalic = block.runs.length > 0 && block.runs.every((r) => !r.text.trim() || r.italic);
+    // Standard body paragraph & semantic text styles (supports custom spacing + indents)
+    const allBold =
+      block.textStyle === 'title' ||
+      (block.runs.length > 0 && block.runs.every((r) => !r.text.trim() || r.bold));
+    const allItalic =
+      block.textStyle === 'caption' ||
+      block.textStyle === 'epigraph' ||
+      (block.runs.length > 0 && block.runs.every((r) => !r.text.trim() || r.italic));
     const fontStyle = allBold && allItalic ? 'bolditalic' : allBold ? 'bold' : allItalic ? 'italic' : 'normal';
 
-    const fontSize = 12;
-    const lineHeight = 17.5;
+    const fontSize =
+      block.textStyle === 'title'
+        ? 23
+        : block.textStyle === 'subtitle'
+        ? 14.5
+        : block.textStyle === 'lead'
+        ? 13.5
+        : block.textStyle === 'caption'
+        ? 10
+        : block.textStyle === 'footnote'
+        ? 9.5
+        : 12;
+    const sp = block.spacing ? normalizeLineSpacing(block.spacing) : null;
+    const lineMult = sp?.lineHeight ?? 1.46;
+    const lineHeight = fontSize * lineMult;
+    const spaceBefore = sp?.spaceBeforePt ?? (block.textStyle === 'callout' ? 6 : 0);
+    const spaceAfter = sp?.spaceAfterPt ?? (block.textStyle === 'title' ? 12 : 10);
+
+    if (spaceBefore > 0 && y > marginTop) {
+      y += spaceBefore;
+    }
+
     doc.setFont('times', fontStyle);
     doc.setFontSize(fontSize);
-    doc.setTextColor(20, 20, 20);
+    doc.setTextColor(
+      block.textStyle === 'subtitle' || block.textStyle === 'caption' || block.textStyle === 'footnote'
+        ? 80
+        : 20,
+      block.textStyle === 'subtitle' || block.textStyle === 'caption' || block.textStyle === 'footnote'
+        ? 80
+        : 20,
+      block.textStyle === 'subtitle' || block.textStyle === 'caption' || block.textStyle === 'footnote'
+        ? 80
+        : 20
+    );
 
     const normIndent = normalizeParagraphIndent(block.indent);
     const leftPt = normIndent.leftIndent * 72;
@@ -1444,7 +1785,6 @@ export function buildPdfBytes(
     const bodyLineWidth = Math.max(120, contentWidth - (bodyLineX - marginLeft) - rightPt);
 
     if (firstLineX !== bodyLineX) {
-      // Split first line at its distinct width, then wrap remaining words at bodyLineWidth
       const firstPass = doc.splitTextToSize(plain, firstLineWidth) as string[];
       const firstLine = firstPass[0] ?? '';
       const remainder = plain.slice(firstLine.length).trimStart();
@@ -1464,11 +1804,15 @@ export function buildPdfBytes(
       const lines = doc.splitTextToSize(plain, bodyLineWidth) as string[];
       for (const line of lines) {
         ensureSpace(lineHeight);
-        doc.text(line, bodyLineX, y);
+        if (block.textStyle === 'epigraph') {
+          doc.text(line, pageWidth - marginRight - rightPt, y, { align: 'right' });
+        } else {
+          doc.text(line, bodyLineX, y);
+        }
         y += lineHeight;
       }
     }
-    y += 10;
+    y += spaceAfter;
   }
 
   // Add subtle page numbers on every page footer
@@ -1733,10 +2077,20 @@ export async function parseDocxBytesToHtml(bytes: ArrayBuffer | Uint8Array): Pro
       }
     }
 
-    let tag: 'h1' | 'h2' | 'h3' | 'p' = 'p';
-    if (styleVal === 'heading1' || styleVal === 'heading 1' || styleVal === 'title') tag = 'h1';
-    else if (styleVal === 'heading2' || styleVal === 'heading 2') tag = 'h2';
-    else if (styleVal === 'heading3' || styleVal === 'heading 3') tag = 'h3';
+    let headingLevel: HeadingLevel | null = null;
+    let importedTextStyle: ParagraphTextStyle | null = null;
+    const headingMatch = styleVal.match(/^heading\s*([1-8])$/);
+    if (headingMatch) {
+      headingLevel = clampHeadingLevel(Number(headingMatch[1]));
+    } else if (styleVal === 'title') {
+      importedTextStyle = 'title';
+    } else if (styleVal === 'subtitle') {
+      importedTextStyle = 'subtitle';
+    } else if (styleVal === 'caption') {
+      importedTextStyle = 'caption';
+    } else if (styleVal === 'footnotetext' || styleVal === 'footnote text') {
+      importedTextStyle = 'footnote';
+    }
 
     const joined = extractDocxParagraphRunsHtml(pInner);
 
@@ -1754,8 +2108,40 @@ export async function parseDocxBytesToHtml(bytes: ArrayBuffer | Uint8Array): Pro
       htmlParts.push('<div data-type="page-break"></div>');
     }
 
-    let emitted = false;
-    if (tag === 'p') {
+    // Parse optional Word line/paragraph spacing (<w:spacing w:line="..." w:before="..." w:after="..."/>)
+    const spacingTag = pPrInner.match(/<w:spacing\s+([^/>]+)\/?\s*>/i)?.[1] || '';
+    const wLineRaw = spacingTag.match(/w:line="(\d+)"/i)?.[1];
+    const wLineRule = spacingTag.match(/w:lineRule="([^"]+)"/i)?.[1]?.toLowerCase() || 'auto';
+    const wBeforeRaw = spacingTag.match(/w:before="(\d+)"/i)?.[1];
+    const wAfterRaw = spacingTag.match(/w:after="(\d+)"/i)?.[1];
+    const importedSpacing = normalizeLineSpacing({
+      lineHeight:
+        wLineRaw && wLineRule === 'auto' && Number(wLineRaw) !== 276
+          ? Math.round((Number(wLineRaw) / 240) * 100) / 100
+          : null,
+      spaceBeforePt: wBeforeRaw ? Math.round((Number(wBeforeRaw) / 20) * 2) / 2 : null,
+      spaceAfterPt:
+        wAfterRaw && Number(wAfterRaw) !== 160 ? Math.round((Number(wAfterRaw) / 20) * 2) / 2 : null,
+    });
+
+    if (headingLevel !== null) {
+      const spAttrs: string[] = [];
+      if (hasCustomSpacing(importedSpacing)) {
+        const spStyle = buildSpacingInlineStyle(importedSpacing);
+        if (spStyle) spAttrs.push(`style="${spStyle}"`);
+        if (importedSpacing.lineHeight !== null) spAttrs.push(`data-line-height="${importedSpacing.lineHeight}"`);
+        if (importedSpacing.spaceBeforePt !== null) spAttrs.push(`data-space-before="${importedSpacing.spaceBeforePt}"`);
+        if (importedSpacing.spaceAfterPt !== null) spAttrs.push(`data-space-after="${importedSpacing.spaceAfterPt}"`);
+      }
+      const attrStr = spAttrs.length > 0 ? ` ${spAttrs.join(' ')}` : '';
+      if (headingLevel <= 6) {
+        htmlParts.push(`<h${headingLevel}${attrStr}>${joined}</h${headingLevel}>`);
+      } else {
+        htmlParts.push(
+          `<div role="heading" aria-level="${headingLevel}" data-heading-level="${headingLevel}" class="pw-heading pw-h${headingLevel}"${attrStr}>${joined}</div>`
+        );
+      }
+    } else {
       const indTag = pInner.match(/<w:ind\s+([^/>]+)\/?\s*>/i)?.[1] || '';
       const twipToIn = (val?: string) => (val ? Math.round((Number(val) / 1440) * 100) / 100 : 0);
       const wLeft = twipToIn(indTag.match(/w:left="(\d+)"/i)?.[1]);
@@ -1778,21 +2164,35 @@ export async function parseDocxBytesToHtml(bytes: ArrayBuffer | Uint8Array): Pro
               specialIndent: wFirst,
             }
       );
+
+      const dataParts: string[] = [];
+      const inlineStyles: string[] = [];
       if (hasNonZeroIndent(importedIndent)) {
-        const style = buildIndentInlineStyle(importedIndent);
-        const dataParts: string[] = [`style="${style}"`];
+        const indStyle = buildIndentInlineStyle(importedIndent);
+        if (indStyle) inlineStyles.push(indStyle);
         if (importedIndent.leftIndent > 0) dataParts.push(`data-left-indent="${importedIndent.leftIndent}"`);
         if (importedIndent.rightIndent > 0) dataParts.push(`data-right-indent="${importedIndent.rightIndent}"`);
         if (importedIndent.specialType !== 'none' && importedIndent.specialIndent > 0) {
           dataParts.push(`data-special-indent-type="${importedIndent.specialType}"`);
           dataParts.push(`data-special-indent="${importedIndent.specialIndent}"`);
         }
-        htmlParts.push(`<p ${dataParts.join(' ')}>${joined}</p>`);
-        emitted = true;
       }
-    }
-    if (!emitted) {
-      htmlParts.push(`<${tag}>${joined}</${tag}>`);
+      if (hasCustomSpacing(importedSpacing)) {
+        const spStyle = buildSpacingInlineStyle(importedSpacing);
+        if (spStyle) inlineStyles.push(spStyle);
+        if (importedSpacing.lineHeight !== null) dataParts.push(`data-line-height="${importedSpacing.lineHeight}"`);
+        if (importedSpacing.spaceBeforePt !== null) dataParts.push(`data-space-before="${importedSpacing.spaceBeforePt}"`);
+        if (importedSpacing.spaceAfterPt !== null) dataParts.push(`data-space-after="${importedSpacing.spaceAfterPt}"`);
+      }
+      if (importedTextStyle) {
+        dataParts.push(`data-text-style="${importedTextStyle}"`);
+        dataParts.push(`class="pw-text-style-${importedTextStyle}"`);
+      }
+      if (inlineStyles.length > 0) {
+        dataParts.unshift(`style="${inlineStyles.join('; ')}"`);
+      }
+      const attrStr = dataParts.length > 0 ? ` ${dataParts.join(' ')}` : '';
+      htmlParts.push(`<p${attrStr}>${joined}</p>`);
     }
 
     // If a hard page break occurs after the text inside the same paragraph, place it after
@@ -1874,8 +2274,14 @@ export async function parseOdtBytesToHtml(bytes: ArrayBuffer | Uint8Array): Prom
 
     if (kind === 'h') {
       const levelMatch = attrs.match(/text:outline-level="(\d+)"/i);
-      const level = Math.min(3, Math.max(1, Number(levelMatch?.[1]) || 1));
-      htmlParts.push(`<h${level}>${escaped}</h${level}>`);
+      const level = clampHeadingLevel(Number(levelMatch?.[1]) || 1);
+      if (level <= 6) {
+        htmlParts.push(`<h${level}>${escaped}</h${level}>`);
+      } else {
+        htmlParts.push(
+          `<div role="heading" aria-level="${level}" data-heading-level="${level}" class="pw-heading pw-h${level}">${escaped}</div>`
+        );
+      }
     } else {
       htmlParts.push(`<p>${escaped}</p>`);
     }

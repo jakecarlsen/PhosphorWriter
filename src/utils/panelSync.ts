@@ -2,6 +2,7 @@ import type {
   CommentCategory,
   DetachablePanelId,
   EditorFontChoice,
+  HeadingLevel,
   OutlineNode,
   StoryNote,
   ThemeMode,
@@ -32,7 +33,7 @@ export type PanelSyncMessage =
   | { type: 'request-snapshot'; panel: DetachablePanelId }
   | { type: 'snapshot'; payload: WorkspacePanelSnapshot }
   | { type: 'jump-heading'; pos: number; id: string }
-  | { type: 'insert-heading'; level: 1 | 2 | 3 }
+  | { type: 'insert-heading'; level: HeadingLevel }
   | { type: 'story-notes-replace'; notes: StoryNote[] }
   | { type: 'comment-select'; commentId: string }
   | { type: 'comment-create'; category: CommentCategory; body: string }

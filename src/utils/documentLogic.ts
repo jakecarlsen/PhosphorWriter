@@ -228,9 +228,14 @@ export function htmlToMarkdown(html: string): string {
       if (!src) return '';
       return `\n![${decodeBasicEntities(alt)}](${decodeBasicEntities(src)})\n\n`;
     })
-    .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n# $1\n\n')
-    .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n\n')
-    .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n\n')
+    .replace(/<pre[^>]*><code[^>]*>([\s\S]*?)<\/code><\/pre>/gi, '\n```\n$1\n```\n\n')
+    .replace(/<h([1-8])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl: string, inner: string) => {
+      return `\n${'#'.repeat(Number(lvl))} ${inner}\n\n`;
+    })
+    .replace(
+      /<div\b[^>]*data-heading-level="([1-8])"[^>]*>([\s\S]*?)<\/div>/gi,
+      (_, lvl: string, inner: string) => `\n${'#'.repeat(Number(lvl))} ${inner}\n\n`
+    )
     .replace(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/gi, (_, inner: string) => {
       const cleaned = inner.replace(/<\/?p[^>]*>/gi, '').trim();
       return `\n> ${cleaned}\n\n`;
@@ -360,19 +365,18 @@ export function markdownToHtml(markdown: string): string {
       htmlParts.push('<hr />');
       continue;
     }
-    if (line.startsWith('### ')) {
+    const headingMatch = line.match(/^(#{1,8})\s+(.+)$/);
+    if (headingMatch) {
       closeLists();
-      htmlParts.push(`<h3>${formatInlineMarkdown(line.slice(4))}</h3>`);
-      continue;
-    }
-    if (line.startsWith('## ')) {
-      closeLists();
-      htmlParts.push(`<h2>${formatInlineMarkdown(line.slice(3))}</h2>`);
-      continue;
-    }
-    if (line.startsWith('# ')) {
-      closeLists();
-      htmlParts.push(`<h1>${formatInlineMarkdown(line.slice(2))}</h1>`);
+      const lvl = headingMatch[1].length;
+      const inner = formatInlineMarkdown(headingMatch[2]);
+      if (lvl <= 6) {
+        htmlParts.push(`<h${lvl}>${inner}</h${lvl}>`);
+      } else {
+        htmlParts.push(
+          `<div role="heading" aria-level="${lvl}" data-heading-level="${lvl}" class="pw-heading pw-h${lvl}">${inner}</div>`
+        );
+      }
       continue;
     }
     if (line.startsWith('> ')) {

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Columns2, ListTree, PanelLeftClose, X } from 'lucide-react';
 import type {
   DetachablePanelId,
+  HeadingLevel,
   LeftRailMode,
   OutlineNode,
   StoryNote,
@@ -24,7 +25,7 @@ interface LeftWorkspaceRailProps {
   onChangeMode: (mode: LeftRailMode) => void;
   onCloseMobile: () => void;
   onJumpToHeading: (pos: number, id: string) => void;
-  onInsertHeading: (level: 1 | 2 | 3) => void;
+  onInsertHeading: (level: HeadingLevel) => void;
   onCreateStoryNote: (payload: {
     title: string;
     category: StoryNoteCategory;
