@@ -4,6 +4,7 @@ import {
   Cloud,
   Copy,
   Cpu,
+  HardDrive,
   Keyboard,
   Laptop,
   Loader2,
@@ -17,6 +18,7 @@ import {
   type OllamaModelInfo,
 } from '../services/aiService';
 import { PWAInstallButton } from './PWAInstallButton';
+import { EmbeddedModelManager } from './EmbeddedModelManager';
 
 const CommandBlock: React.FC<{ command: string; label?: string }> = ({ command, label }) => {
   const [copied, setCopied] = useState(false);
@@ -256,46 +258,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <p className="font-semibold mb-2" style={{ color: 'var(--text-primary)' }}>
                   AI Backend Provider
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <button
                     type="button"
+                    aria-pressed={settings.provider === 'ollama'}
                     onClick={() => onUpdateSettings({ ...settings, provider: 'ollama' })}
-                    className="text-left p-3.5 rounded border transition-colors cursor-pointer"
+                    className="text-left p-3 rounded border transition-colors cursor-pointer"
                     style={{
                       backgroundColor: settings.provider === 'ollama' ? 'var(--accent-soft)' : 'var(--bg-sheet)',
                       borderColor: settings.provider === 'ollama' ? 'var(--accent)' : 'var(--border-subtle)',
                     }}
                   >
-                    <div className="flex items-center gap-2 font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
-                      <Cpu className="w-4 h-4" />
-                      <span>Local Ollama (Private / Offline)</span>
+                    <div className="flex items-center gap-1.5 font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                      <Cpu className="w-4 h-4 shrink-0" />
+                      <span>Local Ollama</span>
                     </div>
-                    <p style={{ color: 'var(--text-secondary)' }}>
-                      Talks directly to your local Ollama daemon (e.g. Gemma 4 12B) on macOS or Fedora Linux. Zero data leaves your machine.
+                    <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      Use your existing locally installed Ollama models (e.g. Gemma 4 4B &amp; 12B) without re-downloading.
                     </p>
                   </button>
 
                   <button
                     type="button"
+                    aria-pressed={settings.provider === 'embedded'}
+                    onClick={() => onUpdateSettings({ ...settings, provider: 'embedded' })}
+                    className="text-left p-3 rounded border transition-colors cursor-pointer"
+                    style={{
+                      backgroundColor: settings.provider === 'embedded' ? 'var(--accent-soft)' : 'var(--bg-sheet)',
+                      borderColor: settings.provider === 'embedded' ? 'var(--accent)' : 'var(--border-subtle)',
+                    }}
+                  >
+                    <div className="flex items-center gap-1.5 font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                      <HardDrive className="w-4 h-4 shrink-0" />
+                      <span>Built-in Engine</span>
+                    </div>
+                    <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      Zero-Ollama local AI. Download &amp; auto-update Gemma 4, 5, 6, 7+ GGUF models or pick your own files.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={settings.provider === 'cloud'}
                     onClick={() => onUpdateSettings({ ...settings, provider: 'cloud' })}
-                    className="text-left p-3.5 rounded border transition-colors cursor-pointer"
+                    className="text-left p-3 rounded border transition-colors cursor-pointer"
                     style={{
                       backgroundColor: settings.provider === 'cloud' ? 'var(--accent-soft)' : 'var(--bg-sheet)',
                       borderColor: settings.provider === 'cloud' ? 'var(--accent)' : 'var(--border-subtle)',
                     }}
                   >
-                    <div className="flex items-center gap-2 font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
-                      <Cloud className="w-4 h-4" />
-                      <span>Cloud API (Online / Android DeX)</span>
+                    <div className="flex items-center gap-1.5 font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                      <Cloud className="w-4 h-4 shrink-0" />
+                      <span>Cloud API</span>
                     </div>
-                    <p style={{ color: 'var(--text-secondary)' }}>
-                      Works immediately in the browser and on Android / Samsung DeX when a local GPU model isn&apos;t available.
+                    <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      Instant online proofreading &amp; rewrites in browser preview or on Android / Samsung DeX.
                     </p>
                   </button>
                 </div>
               </div>
 
-              {settings.provider === 'ollama' ? (
+              {settings.provider === 'embedded' ? (
+                <EmbeddedModelManager
+                  settings={settings}
+                  onUpdateSettings={onUpdateSettings}
+                />
+              ) : settings.provider === 'ollama' ? (
                 <div
                   className="space-y-4 p-4 rounded border"
                   style={{

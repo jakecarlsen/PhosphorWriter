@@ -14,15 +14,19 @@ import type {
   CommentCategory,
   CommentSortMode,
   CommentStatusFilter,
+  DetachablePanelId,
   DocumentComment,
   EditorFontChoice,
   FlatHeading,
+  LeftRailMode,
   PageSetupConfig,
   ParagraphIndentConfig,
   PrintCommentsMode,
   ProofreadWindowSelection,
   ProseMirrorIssueRange,
   RewriteResult,
+  StoryNote,
+  StoryNoteCategory,
   ThemeMode,
   WriterDocument,
 } from './types/editor';
@@ -53,8 +57,10 @@ import {
   deleteFileHandleFromIndexedDb,
   loadDocumentsFromIndexedDb,
   loadFileHandleFromIndexedDb,
+  loadStoryNotesFromIndexedDb,
   saveDocumentsToIndexedDb,
   saveFileHandleToIndexedDb,
+  saveStoryNotesToIndexedDb,
 } from './utils/novelStorage';
 import {
   getDisplayFileName,
@@ -106,9 +112,24 @@ import {
   type PaginationPlan,
 } from './utils/paginationLogic';
 import { isTauriRuntime, proofreadText, rewriteText } from './services/aiService';
+import {
+  closeNativeDetachedPanel,
+  openNativeDetachedPanel,
+} from './services/embeddedAiService';
+import { extractModelDisplayNameFromPath } from './utils/localModelCatalog';
+import { DEFAULT_STORY_NOTES } from './utils/storyNotesLogic';
+import {
+  STORY_NOTES_STORAGE_KEY,
+  postPanelSyncMessage,
+  savePanelSnapshotToStorage,
+  subscribePanelSync,
+} from './utils/panelSync';
 import { TopBar } from './components/TopBar';
 import { FormatToolbar } from './components/FormatToolbar';
-import { OutlineSidebar } from './components/OutlineSidebar';
+import { LeftWorkspaceRail } from './components/LeftWorkspaceRail';
+import { OutlinePaneContent } from './components/OutlinePaneContent';
+import { StoryNotesPanel } from './components/StoryNotesPanel';
+import { FloatingPanelWindow } from './components/FloatingPanelWindow';
 import { StatusBar, type SaveFeedbackNotice } from './components/StatusBar';
 import { RewritePromptBar, SideBySideRevisionPane } from './components/RewriteStudio';
 import { EditPassBar } from './components/EditPassBar';
@@ -153,6 +174,9 @@ const DEFAULT_AI_SETTINGS: AiSettings = {
   ollamaModel: 'gemma4:e4b',
   ollamaRewriteModel: 'gemma4:12b',
   autoUnloadOnModelSwap: true,
+  embeddedServerPort: 11435,
+  embeddedProofreadModelPath: '',
+  embeddedRewriteModelPath: '',
   cloudModel: 'gemini-helium',
   autoCheckDelayMs: 2500,
   crtScanlines: true,
@@ -177,11 +201,32 @@ function loadInitialDocuments(): WriterDocument[] {
   return DEFAULT_DOCUMENTS;
 }
 
+function loadInitialStoryNotes(): StoryNote[] {
+  try {
+    const raw = localStorage.getItem(STORY_NOTES_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as StoryNote[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // fallback to defaults
+  }
+  return DEFAULT_STORY_NOTES;
+}
+
+function getDefaultLeftRailMode(): LeftRailMode {
+  if (typeof window !== 'undefined' && window.innerWidth >= 1280 && window.innerHeight >= 760) {
+    return 'stacked';
+  }
+  return 'outline';
+}
+
 interface StoredPrefs {
   theme: ThemeMode;
   fontChoice: EditorFontChoice;
   printLayout: boolean;
   proofreadEnabled: boolean;
+  leftRailMode?: LeftRailMode;
   aiSettings: AiSettings;
 }
 
@@ -200,7 +245,7 @@ function loadInitialPrefs(): StoredPrefs {
         ...runtimeDefaults,
         ...(parsed.aiSettings ?? {}),
       };
-      // Standalone Tauri app has no Express /api/ai/* backend — keep Local Ollama active
+      // Standalone Tauri app has no Express /api/ai/* backend — keep local provider active
       if (inTauri && mergedAi.provider === 'cloud') {
         mergedAi.provider = 'ollama';
       }
@@ -209,6 +254,7 @@ function loadInitialPrefs(): StoredPrefs {
         fontChoice: parsed.fontChoice ?? 'mono',
         printLayout: Boolean(parsed.printLayout),
         proofreadEnabled: parsed.proofreadEnabled ?? true,
+        leftRailMode: parsed.leftRailMode ?? getDefaultLeftRailMode(),
         aiSettings: mergedAi,
       };
     }
@@ -220,6 +266,7 @@ function loadInitialPrefs(): StoredPrefs {
     fontChoice: 'mono',
     printLayout: false,
     proofreadEnabled: true,
+    leftRailMode: getDefaultLeftRailMode(),
     aiSettings: runtimeDefaults,
   };
 }
@@ -227,8 +274,10 @@ function loadInitialPrefs(): StoredPrefs {
 export default function App() {
   const initialPrefs = useMemo(() => loadInitialPrefs(), []);
   const initialDocs = useMemo(() => loadInitialDocuments(), []);
+  const initialStoryNotes = useMemo(() => loadInitialStoryNotes(), []);
 
   const [documents, setDocuments] = useState<WriterDocument[]>(initialDocs);
+  const [storyNotes, setStoryNotes] = useState<StoryNote[]>(initialStoryNotes);
   const [activeDocId, setActiveDocId] = useState<string>(initialDocs[0].id);
   const [theme, setTheme] = useState<ThemeMode>(initialPrefs.theme);
   const [fontChoice, setFontChoice] = useState<EditorFontChoice>(initialPrefs.fontChoice);
@@ -237,6 +286,20 @@ export default function App() {
   const [outlineOpen, setOutlineOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 900 : true
   );
+  const [leftRailMode, setLeftRailMode] = useState<LeftRailMode>(
+    initialPrefs.leftRailMode ?? getDefaultLeftRailMode()
+  );
+  const [detachedPanels, setDetachedPanels] = useState<Record<DetachablePanelId, boolean>>({
+    outline: false,
+    'story-notes': false,
+    comments: false,
+  });
+  const [floatingPanels, setFloatingPanels] = useState<Record<DetachablePanelId, boolean>>({
+    outline: false,
+    'story-notes': false,
+    comments: false,
+  });
+  const [floatingFocusOrder, setFloatingFocusOrder] = useState<DetachablePanelId[]>([]);
   const [proofreadEnabled, setProofreadEnabled] = useState<boolean>(initialPrefs.proofreadEnabled);
   const [aiSettings, setAiSettings] = useState<AiSettings>(initialPrefs.aiSettings);
 
@@ -419,6 +482,28 @@ export default function App() {
     }
   }, [documents]);
 
+  // Persist Scrivener-style project notes to IndexedDB + localStorage
+  useEffect(() => {
+    void saveStoryNotesToIndexedDb(storyNotes);
+    try {
+      localStorage.setItem(STORY_NOTES_STORAGE_KEY, JSON.stringify(storyNotes));
+    } catch {
+      // IndexedDB preserves large project binders
+    }
+  }, [storyNotes]);
+
+  // Hydrate Story Notes from IndexedDB on startup if saved
+  useEffect(() => {
+    let active = true;
+    void loadStoryNotesFromIndexedDb().then((stored) => {
+      if (!active || !stored) return;
+      setStoryNotes(stored);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     try {
       const prefs: StoredPrefs = {
@@ -426,13 +511,14 @@ export default function App() {
         fontChoice,
         printLayout,
         proofreadEnabled,
+        leftRailMode,
         aiSettings,
       };
       localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs));
     } catch {
       // ignore
     }
-  }, [theme, fontChoice, printLayout, proofreadEnabled, aiSettings]);
+  }, [theme, fontChoice, printLayout, proofreadEnabled, leftRailMode, aiSettings]);
 
   const handleSelectIssueFromEditor = useCallback((issue: ProseMirrorIssueRange) => {
     setSelectedIssueId(issue.id);
@@ -2319,11 +2405,19 @@ export default function App() {
   }, [proofreadEnabled, editPassActive, editPassWindow, aiSettings.lookbackParagraphs]);
 
   const activeModelName =
-    aiSettings.provider === 'ollama' ? aiSettings.ollamaModel : aiSettings.cloudModel;
+    aiSettings.provider === 'ollama'
+      ? aiSettings.ollamaModel
+      : aiSettings.provider === 'embedded'
+        ? extractModelDisplayNameFromPath(aiSettings.embeddedProofreadModelPath)
+        : aiSettings.cloudModel;
   const activeRewriteModelName =
     aiSettings.provider === 'ollama'
       ? aiSettings.ollamaRewriteModel || aiSettings.ollamaModel
-      : aiSettings.cloudModel;
+      : aiSettings.provider === 'embedded'
+        ? extractModelDisplayNameFromPath(
+            aiSettings.embeddedRewriteModelPath || aiSettings.embeddedProofreadModelPath
+          )
+        : aiSettings.cloudModel;
   const activeLinkedFileName =
     activeDoc.sourceFileName ??
     (activeDoc.sourceFilePath ? getDisplayFileName(activeDoc.sourceFilePath) : null);
@@ -2331,6 +2425,178 @@ export default function App() {
     activeDoc.sourceFormat &&
       (activeDoc.sourceFilePath || webHandleLinkedDocIds[activeDoc.id])
   );
+
+  // Scrivener-style Project Notes CRUD handlers
+  const handleCreateStoryNote = useCallback(
+    (payload: {
+      title: string;
+      category: StoryNoteCategory;
+      body: string;
+      tags: string[];
+      documentId?: string;
+    }) => {
+      const now = Date.now();
+      const created: StoryNote = {
+        id: `sn-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        title: payload.title,
+        category: payload.category,
+        body: payload.body,
+        tags: payload.tags,
+        pinned: false,
+        documentId: payload.documentId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setStoryNotes((prev) => [created, ...prev]);
+    },
+    []
+  );
+
+  const handleUpdateStoryNote = useCallback(
+    (
+      id: string,
+      updates: {
+        title: string;
+        category: StoryNoteCategory;
+        body: string;
+        tags: string[];
+        documentId?: string;
+      }
+    ) => {
+      setStoryNotes((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, ...updates, updatedAt: Date.now() } : n))
+      );
+    },
+    []
+  );
+
+  const handleTogglePinStoryNote = useCallback((id: string) => {
+    setStoryNotes((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, pinned: !n.pinned, updatedAt: Date.now() } : n))
+    );
+  }, []);
+
+  const handleDeleteStoryNote = useCallback((id: string) => {
+    setStoryNotes((prev) => prev.filter((n) => n.id !== id));
+  }, []);
+
+  const bringFloatingToFront = useCallback((panel: DetachablePanelId) => {
+    setFloatingFocusOrder((prev) => [...prev.filter((p) => p !== panel), panel]);
+  }, []);
+
+  // Detach panel into a true native secondary OS window (Tauri) OR draggable floating window (web)
+  const handleDetachPanel = useCallback(
+    async (panel: DetachablePanelId) => {
+      const titles: Record<DetachablePanelId, string> = {
+        outline: 'PhosphorWrite — Document Outline',
+        'story-notes': 'PhosphorWrite — Project Notes',
+        comments: 'PhosphorWrite — Document Notes',
+      };
+      const openedNative = await openNativeDetachedPanel(panel, titles[panel], 380, 740);
+      setDetachedPanels((prev) => ({ ...prev, [panel]: true }));
+      if (!openedNative) {
+        setFloatingPanels((prev) => ({ ...prev, [panel]: true }));
+        bringFloatingToFront(panel);
+      }
+    },
+    [bringFloatingToFront]
+  );
+
+  const handleRedockPanel = useCallback(async (panel: DetachablePanelId) => {
+    await closeNativeDetachedPanel(panel);
+    setDetachedPanels((prev) => ({ ...prev, [panel]: false }));
+    setFloatingPanels((prev) => ({ ...prev, [panel]: false }));
+    if (panel === 'comments') {
+      setCommentsOpen(true);
+    } else {
+      setOutlineOpen(true);
+    }
+  }, []);
+
+  const panelSnapshot = useMemo(
+    () => ({
+      updatedAt: Date.now(),
+      theme,
+      fontChoice,
+      crtScanlines: aiSettings.crtScanlines,
+      crtBloom: aiSettings.crtBloom,
+      crtVignette: aiSettings.crtVignette,
+      activeDocId: activeDoc.id,
+      activeDocTitle: activeDoc.title,
+      outlineTree,
+      activeHeadingId,
+      storyNotes,
+      comments: enrichedComments,
+      activeCommentId,
+    }),
+    [
+      theme,
+      fontChoice,
+      aiSettings.crtScanlines,
+      aiSettings.crtBloom,
+      aiSettings.crtVignette,
+      activeDoc.id,
+      activeDoc.title,
+      outlineTree,
+      activeHeadingId,
+      storyNotes,
+      enrichedComments,
+      activeCommentId,
+    ]
+  );
+
+  const panelSnapshotRef = useRef(panelSnapshot);
+  panelSnapshotRef.current = panelSnapshot;
+
+  // Broadcast live workspace state to any detached multi-monitor windows
+  useEffect(() => {
+    savePanelSnapshotToStorage(panelSnapshot);
+    postPanelSyncMessage({ type: 'snapshot', payload: panelSnapshot });
+  }, [panelSnapshot]);
+
+  // Receive real-time actions from detached multi-monitor windows (jump heading, edit notes, re-dock)
+  useEffect(() => {
+    return subscribePanelSync((msg) => {
+      if (msg.type === 'request-snapshot') {
+        postPanelSyncMessage({ type: 'snapshot', payload: panelSnapshotRef.current });
+      } else if (msg.type === 'jump-heading') {
+        handleJumpToHeading(msg.pos, msg.id);
+      } else if (msg.type === 'insert-heading') {
+        handleInsertHeading(msg.level);
+      } else if (msg.type === 'story-notes-replace') {
+        setStoryNotes(msg.notes);
+      } else if (msg.type === 'comment-select') {
+        const match = enrichedComments.find((c) => c.id === msg.commentId);
+        if (match) handleSelectCommentFromSidebar(match);
+      } else if (msg.type === 'comment-create') {
+        handleCreateComment({ category: msg.category, body: msg.body });
+      } else if (msg.type === 'comment-update') {
+        handleUpdateComment(msg.id, { body: msg.body, category: msg.category });
+      } else if (msg.type === 'comment-toggle-resolve') {
+        handleToggleResolveComment(msg.id);
+      } else if (msg.type === 'comment-delete') {
+        handleDeleteComment(msg.id);
+      } else if (msg.type === 'comment-print') {
+        handleOpenPrintModal('inline');
+      } else if (msg.type === 'panel-closed' || msg.type === 'panel-redock') {
+        setDetachedPanels((prev) => ({ ...prev, [msg.panel]: false }));
+        setFloatingPanels((prev) => ({ ...prev, [msg.panel]: false }));
+        if (msg.panel === 'comments') {
+          setCommentsOpen(true);
+        }
+      }
+    });
+  }, [
+    enrichedComments,
+    handleCreateComment,
+    handleDeleteComment,
+    handleInsertHeading,
+    handleJumpToHeading,
+    handleOpenPrintModal,
+    handleSelectCommentFromSidebar,
+    handleToggleResolveComment,
+    handleUpdateComment,
+  ]);
 
   return (
     <div
@@ -2651,16 +2917,33 @@ export default function App() {
         </form>
       )}
 
-      {/* Main Workspace: Outline Sidebar + Document Editor + Side-by-Side Revision Window */}
+      {/* Main Workspace: Left Rail (Outline + Scrivener Project Notes) + Document Editor + Side-by-Side Revision Window */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {!focusMode && (
-          <OutlineSidebar
+          <LeftWorkspaceRail
+            isOpen={outlineOpen}
+            mode={leftRailMode}
+            theme={theme}
             nodes={outlineTree}
             activeHeadingId={activeHeadingId}
-            isOpen={outlineOpen}
+            storyNotes={storyNotes}
+            activeDocumentId={activeDoc.id}
+            activeDocumentTitle={activeDoc.title}
+            detachedPanels={detachedPanels}
+            onChangeMode={setLeftRailMode}
             onCloseMobile={() => setOutlineOpen(false)}
             onJumpToHeading={handleJumpToHeading}
             onInsertHeading={handleInsertHeading}
+            onCreateStoryNote={handleCreateStoryNote}
+            onUpdateStoryNote={handleUpdateStoryNote}
+            onTogglePinStoryNote={handleTogglePinStoryNote}
+            onDeleteStoryNote={handleDeleteStoryNote}
+            onDetachPanel={(panel) => {
+              void handleDetachPanel(panel);
+            }}
+            onRedockPanel={(panel) => {
+              void handleRedockPanel(panel);
+            }}
           />
         )}
 
@@ -2778,7 +3061,7 @@ export default function App() {
         </main>
 
         {/* Right-Docked Notes & Comments Sidebar */}
-        {!focusMode && !rewriteResult && (
+        {!focusMode && !rewriteResult && !detachedPanels.comments && (
           <CommentsSidebar
             isOpen={commentsOpen}
             theme={theme}
@@ -2806,6 +3089,9 @@ export default function App() {
             onToggleResolveComment={handleToggleResolveComment}
             onDeleteComment={handleDeleteComment}
             onPrintWithComments={() => handleOpenPrintModal('inline')}
+            onDetach={() => {
+              void handleDetachPanel('comments');
+            }}
             onClose={() => setCommentsOpen(false)}
           />
         )}
@@ -2822,6 +3108,106 @@ export default function App() {
           />
         )}
       </div>
+
+      {/* Floating Detached Panel Inspector Windows (Web Preview Fallback; Native OS Windows in Tauri Desktop) */}
+      {floatingPanels.outline && (
+        <FloatingPanelWindow
+          title="Document Outline"
+          initialX={64}
+          initialY={84}
+          initialWidth={320}
+          initialHeight={520}
+          zIndex={44 + Math.max(0, floatingFocusOrder.indexOf('outline'))}
+          onFocus={() => bringFloatingToFront('outline')}
+          onRedock={() => {
+            void handleRedockPanel('outline');
+          }}
+        >
+          <OutlinePaneContent
+            nodes={outlineTree}
+            activeHeadingId={activeHeadingId}
+            isDetachedView
+            onJumpToHeading={handleJumpToHeading}
+            onInsertHeading={handleInsertHeading}
+          />
+        </FloatingPanelWindow>
+      )}
+
+      {floatingPanels['story-notes'] && (
+        <FloatingPanelWindow
+          title="Project Notes"
+          initialX={108}
+          initialY={104}
+          initialWidth={360}
+          initialHeight={580}
+          zIndex={44 + Math.max(0, floatingFocusOrder.indexOf('story-notes'))}
+          onFocus={() => bringFloatingToFront('story-notes')}
+          onRedock={() => {
+            void handleRedockPanel('story-notes');
+          }}
+        >
+          <StoryNotesPanel
+            notes={storyNotes}
+            activeDocumentId={activeDoc.id}
+            activeDocumentTitle={activeDoc.title}
+            theme={theme}
+            isDetachedView
+            onCreateNote={handleCreateStoryNote}
+            onUpdateNote={handleUpdateStoryNote}
+            onTogglePinNote={handleTogglePinStoryNote}
+            onDeleteNote={handleDeleteStoryNote}
+          />
+        </FloatingPanelWindow>
+      )}
+
+      {floatingPanels.comments && (
+        <FloatingPanelWindow
+          title="Document Notes & Comments"
+          initialX={Math.max(120, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 410)}
+          initialY={92}
+          initialWidth={360}
+          initialHeight={580}
+          zIndex={44 + Math.max(0, floatingFocusOrder.indexOf('comments'))}
+          onFocus={() => bringFloatingToFront('comments')}
+          onRedock={() => {
+            void handleRedockPanel('comments');
+          }}
+        >
+          <CommentsSidebar
+            isOpen
+            embeddedInWindow
+            isDetachedView
+            theme={theme}
+            allComments={enrichedComments}
+            visibleComments={visibleComments}
+            activeCommentId={activeCommentId}
+            searchQuery={commentSearch}
+            statusFilter={commentStatusFilter}
+            categoryFilter={commentCategoryFilter}
+            sortMode={commentSortMode}
+            composerOpen={commentComposerOpen}
+            composerContext={commentComposerContext}
+            onChangeSearch={setCommentSearch}
+            onChangeStatusFilter={setCommentStatusFilter}
+            onChangeCategoryFilter={setCommentCategoryFilter}
+            onChangeSortMode={setCommentSortMode}
+            onOpenComposer={handleOpenCommentComposer}
+            onCancelComposer={() => {
+              setCommentComposerOpen(false);
+              pendingCommentRangeRef.current = null;
+            }}
+            onCreateComment={handleCreateComment}
+            onSelectComment={handleSelectCommentFromSidebar}
+            onUpdateComment={handleUpdateComment}
+            onToggleResolveComment={handleToggleResolveComment}
+            onDeleteComment={handleDeleteComment}
+            onPrintWithComments={() => handleOpenPrintModal('inline')}
+            onClose={() => {
+              void handleRedockPanel('comments');
+            }}
+          />
+        </FloatingPanelWindow>
+      )}
 
       {/* Contextual Spelling / Grammar Suggestion Popover (Only when Proofreading is ON) */}
       {proofreadEnabled && selectedIssue && (

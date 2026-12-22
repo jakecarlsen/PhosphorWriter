@@ -4,6 +4,8 @@ import {
   normalizeOllamaBaseUrl,
   sanitizeHtmlForEditor,
 } from '../utils/documentLogic';
+import { extractModelDisplayNameFromPath } from '../utils/localModelCatalog';
+import { callEmbeddedLlamaChat } from './embeddedAiService';
 
 export interface ProofreadResponse {
   issues: RawProofreadIssue[];
@@ -323,14 +325,21 @@ export async function proofreadText(
   const charBudget = Math.max(400, settings.maxWindowChars || 3000);
   const chunk = text.slice(0, charBudget);
 
+  const fallbackModelName =
+    settings.provider === 'ollama'
+      ? settings.ollamaModel
+      : settings.provider === 'embedded'
+        ? extractModelDisplayNameFromPath(settings.embeddedProofreadModelPath)
+        : settings.cloudModel;
+
   if (!chunk.trim()) {
-    return { issues: [], modelUsed: settings.provider === 'ollama' ? settings.ollamaModel : settings.cloudModel };
+    return { issues: [], modelUsed: fallbackModelName };
   }
 
   if (settings.provider === 'cloud') {
     if (isTauriRuntime()) {
       throw new Error(
-        'Cloud API is only available in the hosted web app. Switch to Local Ollama in Settings for the standalone desktop app.'
+        'Cloud API is only available in the hosted web app. Switch to Built-in Local Engine or Local Ollama in Settings.'
       );
     }
     const response = await fetch('/api/ai/proofread', {
@@ -352,6 +361,32 @@ export async function proofreadText(
     };
   }
 
+  // Concise copyedit prompt tuned for fast lightweight local Gemma models (e2b / e4b / 4b / 12b)
+  const systemPrompt =
+    'Strict copyeditor: flag ONLY clear spelling and grammar errors. Never rewrite style or voice. ' +
+    'Return ONLY valid JSON: {"issues":[{"original":"exact wrong substring","suggestion":"fix","category":"spelling"|"grammar","explanation":"brief reason","context":"4-8 surrounding words"}]}. ' +
+    'If none, return {"issues":[]}.';
+
+  if (settings.provider === 'embedded') {
+    const modelPath = (settings.embeddedProofreadModelPath || '').trim() || settings.embeddedRewriteModelPath;
+    const content = await callEmbeddedLlamaChat(
+      modelPath,
+      settings.embeddedServerPort || 11435,
+      [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: `Proofread ONLY this excerpt:\n\n${chunk}` },
+      ],
+      { temperature: 0.1, jsonMode: true },
+      onStatus
+    );
+    const parsed = extractJsonObject(content);
+    const rawIssues = Array.isArray(parsed?.issues) ? (parsed.issues as RawProofreadIssue[]) : [];
+    return {
+      issues: rawIssues,
+      modelUsed: extractModelDisplayNameFromPath(modelPath),
+    };
+  }
+
   // If a heavier rewrite model (e.g. 12B / 26B) was loaded, unload it first before loading proofread model
   await ensureSingleOllamaModelLoaded(
     settings.ollamaBaseUrl,
@@ -360,12 +395,6 @@ export async function proofreadText(
     settings.autoUnloadOnModelSwap,
     onStatus
   );
-
-  // Concise copyedit prompt tuned for fast lightweight local Gemma models (e2b / e4b / 4b / 12b)
-  const systemPrompt =
-    'Strict copyeditor: flag ONLY clear spelling and grammar errors. Never rewrite style or voice. ' +
-    'Return ONLY valid JSON: {"issues":[{"original":"exact wrong substring","suggestion":"fix","category":"spelling"|"grammar","explanation":"brief reason","context":"4-8 surrounding words"}]}. ' +
-    'If none, return {"issues":[]}.';
 
   const content = await callOllamaChat(
     settings.ollamaBaseUrl,
@@ -396,7 +425,7 @@ export async function rewriteText(
   if (settings.provider === 'cloud') {
     if (isTauriRuntime()) {
       throw new Error(
-        'Cloud API is only available in the hosted web app. Switch to Local Ollama in Settings for the standalone desktop app.'
+        'Cloud API is only available in the hosted web app. Switch to Built-in Local Engine or Local Ollama in Settings.'
       );
     }
     const response = await fetch('/api/ai/rewrite', {
@@ -420,6 +449,48 @@ export async function rewriteText(
     };
   }
 
+  const systemPrompt =
+    'You are an executive writing editor. Revise the user text strictly according to their instructions while preserving all factual details. ' +
+    'Use clean semantic HTML (<h2>, <h3>, <p>, <ul>, <li>, <strong>, <em>) to make key actions scannable and bold important deadlines or owners. ' +
+    'Return valid JSON: {"revisedHtml":"...","changesSummary":["change 1","change 2","change 3"]}.';
+
+  if (settings.provider === 'embedded') {
+    const modelPath =
+      (settings.embeddedRewriteModelPath || '').trim() || settings.embeddedProofreadModelPath;
+    const modelLabel = extractModelDisplayNameFromPath(modelPath);
+    onStatus?.(`Switching built-in engine to ${modelLabel}...`);
+
+    const content = await callEmbeddedLlamaChat(
+      modelPath,
+      settings.embeddedServerPort || 11435,
+      [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: `Instructions:\n${instructions}\n\nOriginal text:\n${text.slice(0, 18000)}`,
+        },
+      ],
+      { temperature: 0.35, jsonMode: true },
+      onStatus
+    );
+
+    const parsed = extractJsonObject(content);
+    if (parsed && typeof parsed.revisedHtml === 'string' && parsed.revisedHtml.trim()) {
+      return {
+        revisedHtml: sanitizeHtmlForEditor(parsed.revisedHtml),
+        changesSummary: Array.isArray(parsed.changesSummary)
+          ? (parsed.changesSummary as string[]).map(String)
+          : [`Revised using ${modelLabel}`],
+        modelUsed: modelLabel,
+      };
+    }
+    return {
+      revisedHtml: sanitizeHtmlForEditor(markdownToHtml(content)),
+      changesSummary: [`Revised using ${modelLabel}`],
+      modelUsed: modelLabel,
+    };
+  }
+
   const rewriteModel = (settings.ollamaRewriteModel || '').trim() || settings.ollamaModel;
 
   // Unload the lightweight proofread model first so 12B / 26B fits cleanly in 18GB Apple Silicon RAM
@@ -432,12 +503,6 @@ export async function rewriteText(
   );
 
   onStatus?.(`Revising with ${rewriteModel}...`);
-
-  // Local Ollama rewriting using the dedicated more capable model
-  const systemPrompt =
-    'You are an executive writing editor. Revise the user text strictly according to their instructions while preserving all factual details. ' +
-    'Use clean semantic HTML (<h2>, <h3>, <p>, <ul>, <li>, <strong>, <em>) to make key actions scannable and bold important deadlines or owners. ' +
-    'Return valid JSON: {"revisedHtml":"...","changesSummary":["change 1","change 2","change 3"]}.';
 
   const content = await callOllamaChat(
     settings.ollamaBaseUrl,

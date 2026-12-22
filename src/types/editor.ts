@@ -1,6 +1,6 @@
 export type ThemeMode = 'amber' | 'amber84' | 'cyberpunk' | 'light';
 
-export type AiProvider = 'cloud' | 'ollama';
+export type AiProvider = 'embedded' | 'ollama' | 'cloud';
 
 export type EditorFontChoice = 'mono' | 'crt' | 'sans' | 'serif';
 
@@ -57,6 +57,50 @@ export interface DocumentComment {
   createdAt: number;
   updatedAt: number;
   resolved: boolean;
+}
+
+export type StoryNoteCategory =
+  | 'general'
+  | 'plot'
+  | 'setting'
+  | 'character'
+  | 'world'
+  | 'technical';
+
+export type StoryNoteSortMode = 'pinned-recent' | 'newest' | 'title' | 'category';
+
+export interface StoryNote {
+  id: string;
+  title: string;
+  category: StoryNoteCategory;
+  body: string;
+  tags: string[];
+  pinned: boolean;
+  /** Optional document id to link a note to a specific manuscript; undefined = Project-wide */
+  documentId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type LeftRailMode = 'outline' | 'story-notes' | 'stacked';
+
+export type DetachablePanelId = 'outline' | 'story-notes' | 'comments';
+
+export interface InstalledLocalModel {
+  id: string;
+  name: string;
+  fileName: string;
+  filePath: string;
+  sizeBytes: number;
+  family?: string;
+  generation?: number;
+  parameterLabel?: string;
+  quantization?: string;
+  repoId?: string;
+  revision?: string;
+  downloadedAt: number;
+  /** True if user browsed and linked their own GGUF file outside PhosphorWrite's managed folder */
+  isExternal?: boolean;
 }
 
 export interface WriterDocument {
@@ -161,12 +205,21 @@ export interface ProofreadWindowSelection {
 export interface AiSettings {
   provider: AiProvider;
   ollamaBaseUrl: string;
-  /** Fast local model used for background spelling & grammar proofreading */
+  /** Fast local model used for background spelling & grammar proofreading (Ollama) */
   ollamaModel: string;
-  /** Larger, more capable local model used when AI Rewrite permission is toggled ON */
+  /** Larger, more capable local model used when AI Rewrite permission is toggled ON (Ollama) */
   ollamaRewriteModel: string;
-  /** Unload the idle Ollama model (keep_alive: 0) before loading the other model to protect 16–18GB RAM */
+  /** Unload the idle local model before loading the other model to protect 16–18GB RAM */
   autoUnloadOnModelSwap: boolean;
+  /** Built-in Zero-Ollama llama-server local port */
+  embeddedServerPort: number;
+  /** Absolute disk path to the active fast proofread .gguf model */
+  embeddedProofreadModelPath: string;
+  /** Absolute disk path to the active deep rewrite .gguf model */
+  embeddedRewriteModelPath: string;
+  /** Tracked metadata for downloaded or linked local .gguf models */
+  embeddedModelsMetadata?: InstalledLocalModel[];
+  /** Cloud API fallback model (web / Android DeX) */
   cloudModel: string;
   autoCheckDelayMs: number;
   crtScanlines: boolean;

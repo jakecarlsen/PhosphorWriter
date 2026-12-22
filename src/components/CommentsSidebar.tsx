@@ -3,7 +3,9 @@ import {
   Check,
   CheckCircle2,
   CornerDownRight,
+  ExternalLink,
   MessageSquarePlus,
+  PanelLeftClose,
   Pencil,
   Printer,
   RotateCcw,
@@ -57,6 +59,10 @@ interface CommentsSidebarProps {
   onDeleteComment: (id: string) => void;
   onPrintWithComments: () => void;
   onClose: () => void;
+  onDetach?: () => void;
+  onRedock?: () => void;
+  isDetachedView?: boolean;
+  embeddedInWindow?: boolean;
 }
 
 export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
@@ -84,6 +90,10 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
   onDeleteComment,
   onPrintWithComments,
   onClose,
+  onDetach,
+  onRedock,
+  isDetachedView = false,
+  embeddedInWindow = false,
 }) => {
   const [draftCategory, setDraftCategory] = useState<CommentCategory>('idea');
   const [draftBody, setDraftBody] = useState('');
@@ -159,7 +169,9 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
   const sidebarPanel = (
     <aside
       aria-label="Document notes and comments"
-      className="no-print flex flex-col h-full w-80 shrink-0 border-l select-none"
+      className={`no-print flex flex-col h-full select-none ${
+        embeddedInWindow ? 'w-full' : 'w-80 shrink-0 border-l'
+      }`}
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-subtle)',
@@ -219,15 +231,51 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
           >
             <Printer className="w-3.5 h-3.5" />
           </button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close notes panel"
-            className="inline-flex items-center justify-center w-7 h-7 rounded cursor-pointer focus-visible:outline-2"
-            style={{ color: 'var(--text-muted)', outlineColor: 'var(--accent)' }}
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {onDetach && !isDetachedView && (
+            <button
+              type="button"
+              onClick={onDetach}
+              aria-label="Detach notes panel to separate window"
+              title="Pull out into a separate window (drag to a second monitor on desktop)"
+              className="inline-flex items-center justify-center w-7 h-7 rounded border cursor-pointer transition-colors focus-visible:outline-2"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-secondary)',
+                backgroundColor: 'var(--bg-elevated)',
+                outlineColor: 'var(--accent)',
+              }}
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onRedock && isDetachedView && (
+            <button
+              type="button"
+              onClick={onRedock}
+              aria-label="Re-dock notes panel into main window"
+              className="inline-flex items-center gap-1 px-2 h-7 text-[11px] rounded border cursor-pointer transition-colors focus-visible:outline-2"
+              style={{
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-secondary)',
+                backgroundColor: 'var(--bg-elevated)',
+                outlineColor: 'var(--accent)',
+              }}
+            >
+              <PanelLeftClose className="w-3 h-3" />
+              <span>Re-dock</span>
+            </button>
+          )}
+          {!embeddedInWindow && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close notes panel"
+              className="inline-flex items-center justify-center w-7 h-7 rounded cursor-pointer focus-visible:outline-2"
+              style={{ color: 'var(--text-muted)', outlineColor: 'var(--accent)' }}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -782,6 +830,10 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
       </div>
     </aside>
   );
+
+  if (embeddedInWindow) {
+    return <div className="flex flex-1 min-h-0 w-full">{sidebarPanel}</div>;
+  }
 
   if (isDesktop) {
     return <div className="flex h-full shrink-0">{sidebarPanel}</div>;

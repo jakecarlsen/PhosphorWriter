@@ -3,6 +3,14 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  CURATED_GEMMA_CATALOG,
+  parseHuggingFaceGemmaRepos,
+  type EngineReleaseInfo,
+  type GemmaCatalogEntry,
+  type GemmaCatalogResponse,
+  type HuggingFaceRepoLike,
+} from './src/utils/localModelCatalog';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -262,6 +270,96 @@ async function createServer() {
       return res.status(503).json({
         error: `Local Ollama connection failed (${message}). Start Ollama or switch to Cloud API in AI Settings.`,
       });
+    }
+  });
+
+  // Live Gemma 4 / 5 / 6 / 7+ GGUF catalog & llama.cpp engine release check
+  app.get('/api/models/gemma-catalog', async (_req, res) => {
+    try {
+      const [hf4Resp, hfFutureResp, ghResp] = await Promise.all([
+        fetch(
+          'https://huggingface.co/api/models?search=gemma-4&filter=gguf&sort=downloads&direction=-1&limit=25&full=true',
+          { signal: AbortSignal.timeout(6500) }
+        ).catch(() => null),
+        fetch(
+          'https://huggingface.co/api/models?search=gemma-&filter=gguf&sort=lastModified&direction=-1&limit=35&full=true',
+          { signal: AbortSignal.timeout(6500) }
+        ).catch(() => null),
+        fetch('https://api.github.com/repos/ggml-org/llama.cpp/releases/latest', {
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PhosphorWrite' },
+          signal: AbortSignal.timeout(6500),
+        }).catch(() => null),
+      ]);
+
+      const rawRepos: HuggingFaceRepoLike[] = [];
+      if (hf4Resp?.ok) {
+        const list = await hf4Resp.json().catch(() => []);
+        if (Array.isArray(list)) rawRepos.push(...list);
+      }
+      if (hfFutureResp?.ok) {
+        const list = await hfFutureResp.json().catch(() => []);
+        if (Array.isArray(list)) rawRepos.push(...list);
+      }
+
+      const discovered = parseHuggingFaceGemmaRepos(rawRepos);
+      const mergedMap = new Map<string, GemmaCatalogEntry>();
+      for (const base of CURATED_GEMMA_CATALOG) {
+        mergedMap.set(`gemma-${base.generation}-${base.parameterLabel.toLowerCase()}`, base);
+      }
+      for (const live of discovered) {
+        mergedMap.set(`gemma-${live.generation}-${live.parameterLabel.toLowerCase()}`, live);
+      }
+
+      const models = Array.from(mergedMap.values()).sort((a, b) => {
+        if (b.generation !== a.generation) return b.generation - a.generation;
+        return a.parameterBillions - b.parameterBillions;
+      });
+
+      let engineRelease: EngineReleaseInfo | null = null;
+      if (ghResp?.ok) {
+        const rel = (await ghResp.json().catch(() => null)) as {
+          tag_name?: string;
+          published_at?: string;
+          html_url?: string;
+          assets?: Array<{ name?: string; browser_download_url?: string }>;
+        } | null;
+        if (rel?.tag_name) {
+          const assets = Array.isArray(rel.assets) ? rel.assets : [];
+          const macAsset = assets.find((a) => /macos-arm64\.(zip|tar\.gz)$/i.test(a.name ?? ''));
+          const linuxAsset = assets.find((a) => /ubuntu-x64\.(zip|tar\.gz)$/i.test(a.name ?? ''));
+          engineRelease = {
+            tag: rel.tag_name,
+            publishedAt: rel.published_at ?? '',
+            releaseUrl: rel.html_url ?? 'https://github.com/ggml-org/llama.cpp/releases',
+            macArm64DownloadUrl: macAsset?.browser_download_url,
+            linuxX64DownloadUrl: linuxAsset?.browser_download_url,
+          };
+        }
+      }
+
+      const latestGenerationFound = models.reduce((m, item) => Math.max(m, item.generation), 4);
+      const payload: GemmaCatalogResponse = {
+        checkedAt: Date.now(),
+        source: discovered.length > 0 ? 'live' : 'curated-fallback',
+        models,
+        latestGenerationFound,
+        engineRelease,
+        warning:
+          discovered.length === 0
+            ? 'Hugging Face discovery was unavailable; showing curated Gemma 4 baseline.'
+            : undefined,
+      };
+      return res.json(payload);
+    } catch {
+      const fallback: GemmaCatalogResponse = {
+        checkedAt: Date.now(),
+        source: 'curated-fallback',
+        models: CURATED_GEMMA_CATALOG,
+        latestGenerationFound: 4,
+        engineRelease: null,
+        warning: 'Offline — showing curated Gemma 4 baseline catalog.',
+      };
+      return res.json(fallback);
     }
   });
 

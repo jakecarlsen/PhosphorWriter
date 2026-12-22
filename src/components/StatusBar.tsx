@@ -203,7 +203,11 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
           <span aria-hidden="true" className="hidden sm:inline" style={{ color: 'var(--text-muted)' }}>·</span>
           <span className="hidden sm:inline font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            {provider === 'ollama' ? `Ollama (${activeModel})` : `Cloud (${activeModel})`}
+            {provider === 'ollama'
+              ? `Ollama (${activeModel})`
+              : provider === 'embedded'
+                ? `Built-in (${activeModel})`
+                : `Cloud (${activeModel})`}
           </span>
 
           <button

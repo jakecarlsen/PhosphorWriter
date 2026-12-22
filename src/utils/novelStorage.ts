@@ -1,10 +1,11 @@
-import type { WriterDocument } from '../types/editor';
+import type { StoryNote, WriterDocument } from '../types/editor';
 
 const DB_NAME = 'phosphorwrite_manuscripts_v1';
 const DB_VERSION = 2;
 const STORE_NAME = 'workspace';
 const HANDLES_STORE_NAME = 'file_handles';
 const DOCS_RECORD_KEY = 'documents';
+const STORY_NOTES_RECORD_KEY = 'story_notes';
 
 function openManuscriptDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -65,6 +66,51 @@ export async function loadDocumentsFromIndexedDb(): Promise<WriterDocument[] | n
         db.close();
         const result = req.result;
         resolve(Array.isArray(result) && result.length > 0 ? (result as WriterDocument[]) : null);
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+export async function saveStoryNotesToIndexedDb(notes: StoryNote[]): Promise<boolean> {
+  const db = await openManuscriptDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(notes, STORY_NOTES_RECORD_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+export async function loadStoryNotesFromIndexedDb(): Promise<StoryNote[] | null> {
+  const db = await openManuscriptDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(STORY_NOTES_RECORD_KEY);
+      req.onsuccess = () => {
+        db.close();
+        const result = req.result;
+        resolve(Array.isArray(result) ? (result as StoryNote[]) : null);
       };
       req.onerror = () => {
         db.close();

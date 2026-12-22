@@ -27,6 +27,7 @@ conf.app = conf.app || {};
 conf.app.security = { ...(conf.app.security || {}), csp: null };
 conf.app.windows = [
   {
+    label: 'main',
     title: 'PhosphorWrite',
     width: 1360,
     height: 860,
@@ -35,10 +36,16 @@ conf.app.windows = [
     resizable: true,
   },
 ];
+
+// Include pre-bundled llama-server binary directory in resources if CI staged it
+const stagedLlamaDir = path.join(tauriDir, 'resources', 'llama-bin');
+const hasStagedLlama = fs.existsSync(stagedLlamaDir);
+
 conf.bundle = {
   ...(conf.bundle || {}),
   active: true,
   targets: 'all',
+  ...(hasStagedLlama ? { resources: ['resources/llama-bin/*'] } : {}),
 };
 fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + '\n', 'utf8');
 
@@ -52,11 +59,21 @@ if (!cargoToml.includes('tauri-plugin-dialog')) {
   fs.writeFileSync(cargoPath, cargoToml, 'utf8');
 }
 
-// 3. Write native Rust Open / Save / Save As commands with atomic disk writes
+// 3. Write native Rust commands:
+//    - Open / Save / Save As / Print
+//    - Native multi-monitor detached panels (WebviewWindowBuilder)
+//    - Zero-Ollama Embedded Local AI engine (llama-server manager + GGUF downloader + engine updater)
 const libRs = `use serde::Serialize;
 use std::fs;
-use std::path::Path;
-use std::sync::mpsc;
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc, Mutex,
+};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 
 #[derive(Serialize)]
@@ -72,6 +89,85 @@ struct OpenedFilePayload {
 struct SavedFilePayload {
     path: String,
     name: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct LocalGgufFilePayload {
+    file_name: String,
+    file_path: String,
+    size_bytes: u64,
+    modified_at_ms: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EmbeddedAiStatusPayload {
+    engine_installed: bool,
+    engine_path: Option<String>,
+    engine_version: Option<String>,
+    models_dir: String,
+    running: bool,
+    active_model_path: Option<String>,
+    port: u16,
+    installed_models: Vec<LocalGgufFilePayload>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DownloadProgressPayload {
+    file_name: String,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+    percent: u8,
+    status: String,
+    message: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartedEnginePayload {
+    base_url: String,
+    model_path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdatedEnginePayload {
+    engine_path: String,
+    engine_version: String,
+}
+
+struct ManagedLlamaState {
+    child: Option<Child>,
+    active_model_path: Option<String>,
+    port: u16,
+}
+
+struct EmbeddedServerHandle(Mutex<ManagedLlamaState>);
+
+impl EmbeddedServerHandle {
+    fn new() -> Self {
+        Self(Mutex::new(ManagedLlamaState {
+            child: None,
+            active_model_path: None,
+            port: 11435,
+        }))
+    }
+
+    fn stop_locked(state: &mut ManagedLlamaState) {
+        if let Some(mut child) = state.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        state.active_model_path = None;
+    }
+
+    fn stop(&self) {
+        if let Ok(mut guard) = self.0.lock() {
+            Self::stop_locked(&mut guard);
+        }
+    }
 }
 
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -152,6 +248,144 @@ fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp_path);
     }
     fs::write(path, bytes).map_err(|e| format!("Failed to write file: {}", e))
+}
+
+fn is_safe_gguf_filename(name: &str) -> bool {
+    if name.is_empty() || name.len() > 180 {
+        return false;
+    }
+    if name.contains('/') || name.contains('\\\\') || name.contains("..") {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    if !lower.ends_with(".gguf") {
+        return false;
+    }
+    name.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
+fn is_trusted_https_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "huggingface.co"
+            | "cdn-lfs.hf.co"
+            | "cdn-lfs-us-1.hf.co"
+            | "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+    ) || host.ends_with(".huggingface.co")
+}
+
+fn get_models_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Could not resolve app data directory: {}", e))?;
+    let dir = base.join("models");
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create models directory: {}", e))?;
+    Ok(dir)
+}
+
+fn get_engine_bin_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Could not resolve app data directory: {}", e))?;
+    let dir = base.join("bin");
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create engine bin directory: {}", e))?;
+    Ok(dir)
+}
+
+fn locate_llama_server_binary(app: &tauri::AppHandle) -> Option<(PathBuf, Option<String>)> {
+    // 1. User-updated engine inside AppData/bin (preferred so engine updates override bundled binary)
+    if let Ok(bin_dir) = get_engine_bin_dir(app) {
+        let candidate = bin_dir.join("llama-server");
+        if candidate.is_file() {
+            let ver = fs::read_to_string(bin_dir.join("engine-version.txt"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            return Some((candidate, ver));
+        }
+    }
+
+    // 2. Pre-bundled engine inside Tauri app bundle resources
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let bundled = res_dir.join("resources").join("llama-bin").join("llama-server");
+        if bundled.is_file() {
+            let ver = fs::read_to_string(
+                res_dir.join("resources").join("llama-bin").join("engine-version.txt"),
+            )
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+            return Some((bundled, ver.or(Some("bundled".to_string()))));
+        }
+    }
+
+    // 3. System Homebrew / PATH fallback if user already installed llama.cpp
+    for sys_path in ["/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server", "/usr/bin/llama-server"] {
+        let p = PathBuf::from(sys_path);
+        if p.is_file() {
+            return Some((p, Some("system".to_string())));
+        }
+    }
+
+    None
+}
+
+fn scan_models_in_dir(dir: &Path) -> Vec<LocalGgufFilePayload> {
+    let mut list = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return list;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.to_ascii_lowercase().ends_with(".gguf") {
+            continue;
+        }
+        let meta = entry.metadata().ok();
+        let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let modified_at_ms = meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        list.push(LocalGgufFilePayload {
+            file_name: name.to_string(),
+            file_path: path.to_string_lossy().to_string(),
+            size_bytes,
+            modified_at_ms,
+        });
+    }
+    list.sort_by(|a, b| b.modified_at_ms.cmp(&a.modified_at_ms));
+    list
+}
+
+fn find_file_recursive(root: &Path, target_name: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(found) = find_file_recursive(&p, target_name) {
+                return Some(found);
+            }
+        } else if p.file_name().and_then(|n| n.to_str()) == Some(target_name) {
+            return Some(p);
+        }
+    }
+    None
 }
 
 #[tauri::command]
@@ -262,20 +496,514 @@ fn print_document(webview: tauri::WebviewWindow) -> Result<(), String> {
         .map_err(|e| format!("Native print dialog failed: {}", e))
 }
 
+#[tauri::command]
+fn open_detached_panel(
+    app: tauri::AppHandle,
+    panel: String,
+    title: String,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    let clean_panel = match panel.as_str() {
+        "outline" | "story-notes" | "comments" => panel,
+        _ => return Err("Unsupported detached panel identifier.".to_string()),
+    };
+    let label = format!("panel-{}", clean_panel);
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let url = WebviewUrl::App(PathBuf::from(format!("index.html?panel={}", clean_panel)));
+    WebviewWindowBuilder::new(&app, &label, url)
+        .title(&title)
+        .inner_size(width.clamp(300.0, 960.0), height.clamp(420.0, 1100.0))
+        .min_inner_size(280.0, 380.0)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("Could not open detached window: {}", e))?;
+
+    Ok(())
+}
+
+#[tauri::command]
+fn close_detached_panel(app: tauri::AppHandle, panel: String) -> Result<(), String> {
+    let label = format!("panel-{}", panel);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_embedded_ai_status(
+    app: tauri::AppHandle,
+    server: tauri::State<'_, EmbeddedServerHandle>,
+) -> Result<EmbeddedAiStatusPayload, String> {
+    let models_dir = get_models_dir(&app)?;
+    let installed_models = scan_models_in_dir(&models_dir);
+    let engine = locate_llama_server_binary(&app);
+
+    let (running, active_model_path, port) = {
+        let mut guard = server
+            .0
+            .lock()
+            .map_err(|_| "Embedded AI server state lock error.".to_string())?;
+        let mut is_running = false;
+        if let Some(child) = guard.child.as_mut() {
+            match child.try_wait() {
+                Ok(None) => is_running = true,
+                _ => {
+                    guard.child = None;
+                    guard.active_model_path = None;
+                }
+            }
+        }
+        (is_running, guard.active_model_path.clone(), guard.port)
+    };
+
+    Ok(EmbeddedAiStatusPayload {
+        engine_installed: engine.is_some(),
+        engine_path: engine.as_ref().map(|(p, _)| p.to_string_lossy().to_string()),
+        engine_version: engine.and_then(|(_, v)| v),
+        models_dir: models_dir.to_string_lossy().to_string(),
+        running,
+        active_model_path,
+        port,
+        installed_models,
+    })
+}
+
+#[tauri::command]
+async fn pick_local_gguf_model(
+    app: tauri::AppHandle,
+) -> Result<Option<LocalGgufFilePayload>, String> {
+    let (tx, rx) = mpsc::channel();
+    app.dialog()
+        .file()
+        .add_filter("GGUF Local AI Models", &["gguf"])
+        .pick_file(move |file_path| {
+            let _ = tx.send(file_path);
+        });
+
+    let selected = tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .map_err(|e| format!("Model file dialog interrupted: {}", e))?;
+
+    let Some(file_path) = selected else {
+        return Ok(None);
+    };
+
+    let path_buf = file_path
+        .into_path()
+        .map_err(|_| "Selected model is not a local filesystem path.".to_string())?;
+
+    let meta = fs::metadata(&path_buf).map_err(|e| format!("Could not inspect model file: {}", e))?;
+    let file_name = path_buf
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("model.gguf")
+        .to_string();
+
+    Ok(Some(LocalGgufFilePayload {
+        file_name,
+        file_path: path_buf.to_string_lossy().to_string(),
+        size_bytes: meta.len(),
+        modified_at_ms: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+    }))
+}
+
+#[tauri::command]
+async fn download_local_model(
+    app: tauri::AppHandle,
+    url: String,
+    file_name: String,
+    expected_bytes: u64,
+) -> Result<LocalGgufFilePayload, String> {
+    if !is_trusted_https_url(&url) {
+        return Err("Blocked untrusted download host. Only Hugging Face and GitHub HTTPS URLs are permitted.".to_string());
+    }
+    if !is_safe_gguf_filename(&file_name) {
+        return Err("Invalid GGUF model filename.".to_string());
+    }
+
+    let models_dir = get_models_dir(&app)?;
+    let final_path = models_dir.join(&file_name);
+    let tmp_path = models_dir.join(format!(".{}.part", file_name));
+
+    let app_clone = app.clone();
+    let file_name_clone = file_name.clone();
+    let tmp_clone = tmp_path.clone();
+    let final_clone = final_path.clone();
+
+    tauri::async_runtime::spawn_blocking(move || -> Result<LocalGgufFilePayload, String> {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_poller = Arc::clone(&done);
+        let poller_path = tmp_clone.clone();
+        let poller_app = app_clone.clone();
+        let poller_name = file_name_clone.clone();
+
+        let poller = std::thread::spawn(move || {
+            while !done_poller.load(Ordering::Relaxed) {
+                let bytes = fs::metadata(&poller_path).map(|m| m.len()).unwrap_or(0);
+                let pct = if expected_bytes > 0 {
+                    ((bytes.saturating_mul(100)) / expected_bytes).min(99) as u8
+                } else {
+                    0
+                };
+                let _ = poller_app.emit(
+                    "embedded-model-download-progress",
+                    DownloadProgressPayload {
+                        file_name: poller_name.clone(),
+                        downloaded_bytes: bytes,
+                        total_bytes: expected_bytes,
+                        percent: pct,
+                        status: "downloading".to_string(),
+                        message: None,
+                    },
+                );
+                std::thread::sleep(Duration::from_millis(450));
+            }
+        });
+
+        let status = Command::new("curl")
+            .args(["-fL", "--retry", "2", "--silent", "--show-error", "-o"])
+            .arg(&tmp_clone)
+            .arg(&url)
+            .status()
+            .map_err(|e| format!("Failed to start curl download: {}", e))?;
+
+        done.store(true, Ordering::Relaxed);
+        let _ = poller.join();
+
+        if !status.success() {
+            let _ = fs::remove_file(&tmp_clone);
+            let _ = app_clone.emit(
+                "embedded-model-download-progress",
+                DownloadProgressPayload {
+                    file_name: file_name_clone.clone(),
+                    downloaded_bytes: 0,
+                    total_bytes: expected_bytes,
+                    percent: 0,
+                    status: "error".to_string(),
+                    message: Some("Download failed. Check internet connection or Hugging Face availability.".to_string()),
+                },
+            );
+            return Err(format!("Model download failed (curl exit {}).", status));
+        }
+
+        fs::rename(&tmp_clone, &final_clone)
+            .map_err(|e| format!("Failed to finalize model file: {}", e))?;
+        let final_size = fs::metadata(&final_clone).map(|m| m.len()).unwrap_or(expected_bytes);
+
+        let _ = app_clone.emit(
+            "embedded-model-download-progress",
+            DownloadProgressPayload {
+                file_name: file_name_clone.clone(),
+                downloaded_bytes: final_size,
+                total_bytes: final_size,
+                percent: 100,
+                status: "completed".to_string(),
+                message: None,
+            },
+        );
+
+        Ok(LocalGgufFilePayload {
+            file_name: file_name_clone,
+            file_path: final_clone.to_string_lossy().to_string(),
+            size_bytes: final_size,
+            modified_at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+        })
+    })
+    .await
+    .map_err(|e| format!("Download task interrupted: {}", e))?
+}
+
+#[tauri::command]
+fn delete_local_model(
+    app: tauri::AppHandle,
+    server: tauri::State<'_, EmbeddedServerHandle>,
+    file_name: String,
+) -> Result<(), String> {
+    if !is_safe_gguf_filename(&file_name) {
+        return Err("Invalid model filename.".to_string());
+    }
+    let models_dir = get_models_dir(&app)?;
+    let target = models_dir.join(&file_name);
+    let target_str = target.to_string_lossy().to_string();
+
+    if let Ok(mut guard) = server.0.lock() {
+        if guard.active_model_path.as_deref() == Some(target_str.as_str()) {
+            EmbeddedServerHandle::stop_locked(&mut guard);
+        }
+    }
+
+    if target.exists() {
+        fs::remove_file(&target).map_err(|e| format!("Could not delete model file: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn update_llama_engine(
+    app: tauri::AppHandle,
+    server: tauri::State<'_, EmbeddedServerHandle>,
+    url: String,
+    version_tag: String,
+) -> Result<UpdatedEnginePayload, String> {
+    if !is_trusted_https_url(&url) {
+        return Err("Blocked untrusted engine download URL.".to_string());
+    }
+    server.stop();
+
+    let bin_dir = get_engine_bin_dir(&app)?;
+    let tmp_dir = bin_dir.join(".update-stage");
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).map_err(|e| format!("Could not prepare staging directory: {}", e))?;
+
+    let is_zip = url.to_ascii_lowercase().ends_with(".zip");
+    let archive_path = tmp_dir.join(if is_zip { "llama.zip" } else { "llama.tar.gz" });
+
+    let bin_dir_clone = bin_dir.clone();
+    let tag_clone = version_tag.clone();
+
+    tauri::async_runtime::spawn_blocking(move || -> Result<UpdatedEnginePayload, String> {
+        let dl = Command::new("curl")
+            .args(["-fL", "--retry", "2", "--silent", "--show-error", "-o"])
+            .arg(&archive_path)
+            .arg(&url)
+            .status()
+            .map_err(|e| format!("Failed to launch curl for engine update: {}", e))?;
+        if !dl.success() {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err("Failed to download llama.cpp engine archive.".to_string());
+        }
+
+        let extract = if is_zip {
+            Command::new("unzip")
+                .args(["-oq"])
+                .arg(&archive_path)
+                .arg("-d")
+                .arg(&tmp_dir)
+                .status()
+        } else {
+            Command::new("tar")
+                .args(["-xzf"])
+                .arg(&archive_path)
+                .arg("-C")
+                .arg(&tmp_dir)
+                .status()
+        }
+        .map_err(|e| format!("Failed to extract engine archive: {}", e))?;
+
+        if !extract.success() {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err("Could not unpack downloaded llama-server archive.".to_string());
+        }
+
+        let Some(found_bin) = find_file_recursive(&tmp_dir, "llama-server") else {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err("Archive did not contain a llama-server binary.".to_string());
+        };
+
+        // Copy llama-server and sibling shared libraries (.dylib / .so / .metallib)
+        let source_dir = found_bin.parent().unwrap_or(&tmp_dir);
+        if let Ok(entries) = fs::read_dir(source_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if fname == "llama-server"
+                    || fname.ends_with(".dylib")
+                    || fname.ends_with(".metallib")
+                    || fname.contains(".so")
+                {
+                    let dest = bin_dir_clone.join(fname);
+                    let _ = fs::copy(&p, &dest);
+                }
+            }
+        }
+
+        let final_bin = bin_dir_clone.join("llama-server");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(&final_bin) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(&final_bin, perms);
+            }
+        }
+
+        let _ = fs::write(bin_dir_clone.join("engine-version.txt"), &tag_clone);
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        Ok(UpdatedEnginePayload {
+            engine_path: final_bin.to_string_lossy().to_string(),
+            engine_version: tag_clone,
+        })
+    })
+    .await
+    .map_err(|e| format!("Engine update interrupted: {}", e))?
+}
+
+#[tauri::command]
+async fn start_embedded_model(
+    app: tauri::AppHandle,
+    server: tauri::State<'_, EmbeddedServerHandle>,
+    model_path: String,
+    port: u16,
+) -> Result<StartedEnginePayload, String> {
+    let target_port = if port >= 1024 { port } else { 11435 };
+    let path_obj = PathBuf::from(&model_path);
+    if !path_obj.is_file() {
+        return Err(format!("Local GGUF model file not found at: {}", model_path));
+    }
+
+    let Some((engine_bin, _)) = locate_llama_server_binary(&app) else {
+        return Err(
+            "Built-in llama-server engine is not installed yet. Click 'Install / Update Engine' in AI & Setup."
+                .to_string(),
+        );
+    };
+
+    // Fast path: already running with this exact model
+    {
+        let mut guard = server
+            .0
+            .lock()
+            .map_err(|_| "Embedded server state unavailable.".to_string())?;
+        if guard.active_model_path.as_deref() == Some(model_path.as_str())
+            && guard.port == target_port
+        {
+            if let Some(child) = guard.child.as_mut() {
+                if matches!(child.try_wait(), Ok(None)) {
+                    return Ok(StartedEnginePayload {
+                        base_url: format!("http://127.0.0.1:{}", target_port),
+                        model_path,
+                    });
+                }
+            }
+        }
+        // Single-model RAM swap: terminate any previous model before loading the new one
+        EmbeddedServerHandle::stop_locked(&mut guard);
+
+        let bin_dir = engine_bin.parent().map(|p| p.to_path_buf());
+        let mut cmd = Command::new(&engine_bin);
+        cmd.args([
+            "--model",
+            &model_path,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &target_port.to_string(),
+            "-ngl",
+            "99",
+            "--ctx-size",
+            "8192",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+        if let Some(dir) = bin_dir {
+            cmd.current_dir(dir);
+        }
+
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start built-in llama-server: {}", e))?;
+
+        guard.child = Some(child);
+        guard.active_model_path = Some(model_path.clone());
+        guard.port = target_port;
+    }
+
+    // Wait briefly until local 127.0.0.1:port accepts TCP connections (up to 30 seconds for 12B load)
+    let addr = format!("127.0.0.1:{}", target_port);
+    let ready = tauri::async_runtime::spawn_blocking(move || {
+        for _ in 0..120 {
+            if TcpStream::connect_timeout(
+                &addr.parse().unwrap(),
+                Duration::from_millis(200),
+            )
+            .is_ok()
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+
+    if !ready {
+        return Err(
+            "Built-in local engine took too long to load the model. Ensure your Mac/PC has enough free RAM and try again."
+                .to_string(),
+        );
+    }
+
+    Ok(StartedEnginePayload {
+        base_url: format!("http://127.0.0.1:{}", target_port),
+        model_path,
+    })
+}
+
+#[tauri::command]
+fn stop_embedded_server(server: tauri::State<'_, EmbeddedServerHandle>) -> Result<(), String> {
+    server.stop();
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .manage(EmbeddedServerHandle::new())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             pick_open_document,
             write_file_bytes,
             pick_save_document,
-            print_document
+            print_document,
+            open_detached_panel,
+            close_detached_panel,
+            get_embedded_ai_status,
+            pick_local_gguf_model,
+            download_local_model,
+            delete_local_model,
+            update_llama_engine,
+            start_embedded_model,
+            stop_embedded_server
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running PhosphorWrite");
+        .build(tauri::generate_context!())
+        .expect("error while building PhosphorWrite");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(handle) = app_handle.try_state::<EmbeddedServerHandle>() {
+                handle.stop();
+            }
+        }
+    });
 }
 `;
 
 fs.writeFileSync(libRsPath, libRs, 'utf8');
-console.log('Configured Tauri v2 bundle + native Open/Save/Save As/Print commands.');
+console.log(
+  'Configured Tauri v2 bundle + native Open/Save/Print + Multi-Monitor Detached Windows + Zero-Ollama Embedded AI Engine.'
+);
