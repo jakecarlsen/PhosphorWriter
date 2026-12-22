@@ -6,6 +6,7 @@ import {
   findActiveHeadingId,
   htmlToMarkdown,
   markdownToHtml,
+  normalizeOllamaBaseUrl,
   resolveIssueRanges,
   sanitizeHtmlForEditor,
 } from './documentLogic';
@@ -131,3 +132,12 @@ test('sanitizeHtmlForEditor strips script tags and inline event handlers', () =>
   assert.ok(!clean.includes('javascript:'));
   assert.ok(clean.includes('<p>Safe</p>'));
 });
+
+test('normalizeOllamaBaseUrl cleans whitespace, missing scheme, trailing slashes, and rejects bad URLs', () => {
+  assert.equal(normalizeOllamaBaseUrl(''), 'http://127.0.0.1:11434');
+  assert.equal(normalizeOllamaBaseUrl('  127.0.0.1:11434/  '), 'http://127.0.0.1:11434');
+  assert.equal(normalizeOllamaBaseUrl('localhost:11434///'), 'http://localhost:11434');
+  assert.equal(normalizeOllamaBaseUrl('https://ollama.local:11434/api/'), 'https://ollama.local:11434/api');
+  assert.throws(() => normalizeOllamaBaseUrl('http://[invalid'), /Invalid Ollama Server URL/);
+});
+

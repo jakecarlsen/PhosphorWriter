@@ -382,16 +382,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   )}
 
-                  <div className="pt-2 border-t space-y-1" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
                     <p className="font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      Background Ollama Workflow
+                      Background Ollama Workflow (macOS &amp; Linux)
                     </p>
                     <p style={{ color: 'var(--text-muted)' }}>
-                      Ollama stays running as a lightweight background service on port 11434 and loads{' '}
-                      <code className="font-mono">gemma4:12b</code> on demand. In a native Tauri desktop build,
-                      no extra flags are needed. When accessing from a remote browser tab, start Ollama with{' '}
-                      <code className="font-mono">OLLAMA_ORIGINS=&quot;*&quot; ollama serve</code>.
+                      Keep Ollama running in the background on <code className="font-mono">http://127.0.0.1:11434</code>{' '}
+                      so <code className="font-mono">gemma4:12b</code> loads on demand. If the macOS Ollama menu-bar app
+                      ever blocks requests with a CORS/403 error, run this once in Terminal and reopen Ollama:
                     </p>
+                    <CommandBlock
+                      label="macOS Ollama App — Allow Local Origins (if needed)"
+                      command={`launchctl setenv OLLAMA_ORIGINS "*"\nkillall Ollama 2>/dev/null || true\nopen -a Ollama`}
+                    />
                   </div>
                 </div>
               ) : (

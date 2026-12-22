@@ -1,5 +1,9 @@
 import type { AiSettings, RawProofreadIssue } from '../types/editor';
-import { markdownToHtml, sanitizeHtmlForEditor } from '../utils/documentLogic';
+import {
+  markdownToHtml,
+  normalizeOllamaBaseUrl,
+  sanitizeHtmlForEditor,
+} from '../utils/documentLogic';
 
 export interface ProofreadResponse {
   issues: RawProofreadIssue[];
@@ -16,6 +20,45 @@ export interface OllamaModelInfo {
   name: string;
   size?: number;
   modified_at?: string;
+}
+
+/**
+ * Detects whether PhosphorWrite is running inside the standalone native Tauri
+ * desktop wrapper (macOS / Linux / Windows) where no Express backend exists.
+ */
+export function isTauriRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const proto = window.location?.protocol ?? '';
+  const host = window.location?.hostname ?? '';
+  return (
+    proto === 'tauri:' ||
+    host === 'tauri.localhost' ||
+    '__TAURI_INTERNALS__' in window ||
+    '__TAURI__' in window
+  );
+}
+
+/**
+ * Safely reads and parses JSON from a Fetch Response without ever calling
+ * response.json() directly on HTML or empty bodies (which causes WebKit/Safari
+ * to throw "The string did not match the expected pattern.").
+ */
+async function readJsonResponse<T>(
+  resp: Response
+): Promise<{ data: T | null; rawText: string }> {
+  const rawText = await resp.text().catch(() => '');
+  const contentType = resp.headers.get('content-type')?.toLowerCase() ?? '';
+  const trimmed = rawText.trim();
+
+  if (!trimmed || contentType.includes('text/html') || trimmed.startsWith('<!') || trimmed.startsWith('<html')) {
+    return { data: null, rawText };
+  }
+
+  try {
+    return { data: JSON.parse(trimmed) as T, rawText };
+  } catch {
+    return { data: null, rawText };
+  }
 }
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
@@ -39,80 +82,141 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
 }
 
 async function callOllamaChat(
-  baseUrl: string,
+  rawBaseUrl: string,
   model: string,
   messages: Array<{ role: 'system' | 'user'; content: string }>,
   format?: 'json'
 ): Promise<string> {
-  // First attempt through the local Express bridge (avoids browser CORS when run locally).
-  // If running in a standalone static / Tauri desktop bundle without Express, fall back to direct fetch.
-  const payload = { baseUrl, model, messages, format };
-  const proxyResp = await fetch('/api/ollama/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  }).catch(() => null);
+  const baseUrl = normalizeOllamaBaseUrl(rawBaseUrl);
+  const inTauri = isTauriRuntime();
 
-  if (proxyResp && proxyResp.ok) {
-    const data = (await proxyResp.json()) as { message?: { content?: string } };
-    return data.message?.content ?? '';
+  // Only attempt the local Express bridge when running in the hosted web app
+  let proxyErrorMsg: string | null = null;
+  if (!inTauri) {
+    const payload = { baseUrl, model, messages, format };
+    const proxyResp = await fetch('/api/ollama/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => null);
+
+    if (proxyResp) {
+      const { data } = await readJsonResponse<{ message?: { content?: string }; error?: string }>(proxyResp);
+      if (proxyResp.ok && data && typeof data.message?.content === 'string') {
+        return data.message.content;
+      }
+      if (data?.error) {
+        proxyErrorMsg = data.error;
+      }
+    }
   }
 
-  // Try direct browser -> local Ollama connection (works in Tauri WebView or with OLLAMA_ORIGINS="*")
+  // Direct connection to local Ollama (primary path in native macOS/Linux Tauri app)
   try {
-    const directResp = await fetch(`${baseUrl.replace(/\/$/, '')}/api/chat`, {
+    const directResp = await fetch(`${baseUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model, messages, stream: false, ...(format ? { format } : {}) }),
     });
+    const { data, rawText } = await readJsonResponse<{
+      message?: { content?: string };
+      error?: string;
+    }>(directResp);
+
     if (!directResp.ok) {
-      const errText = await directResp.text();
-      throw new Error(errText || `Ollama returned HTTP ${directResp.status}`);
+      const detail = data?.error || rawText.trim() || `HTTP ${directResp.status}`;
+      if (directResp.status === 403) {
+        throw new Error(
+          `Ollama blocked the request (HTTP 403 CORS). On macOS, run: launchctl setenv OLLAMA_ORIGINS "*" then quit and reopen the Ollama app.`
+        );
+      }
+      throw new Error(`Ollama error (${directResp.status}): ${detail}`);
     }
-    const data = (await directResp.json()) as { message?: { content?: string } };
+
+    if (!data) {
+      throw new Error(`Ollama returned an unexpected non-JSON response from ${baseUrl}/api/chat.`);
+    }
+
     return data.message?.content ?? '';
   } catch (directError) {
-    if (proxyResp) {
-      const proxyErr = (await proxyResp.json().catch(() => null)) as { error?: string } | null;
-      if (proxyErr?.error) {
-        throw new Error(proxyErr.error);
-      }
+    if (proxyErrorMsg) {
+      throw new Error(proxyErrorMsg);
     }
-    const msg = directError instanceof Error ? directError.message : 'Unable to connect to local Ollama.';
+    const msg = directError instanceof Error ? directError.message : 'Connection failed';
+    if (msg.startsWith('Ollama error') || msg.startsWith('Ollama blocked')) {
+      throw new Error(msg);
+    }
+    if (inTauri) {
+      throw new Error(
+        `Could not reach Ollama at ${baseUrl} (${msg}). Make sure Ollama is running. If macOS blocks local origins, run: launchctl setenv OLLAMA_ORIGINS "*" then quit and reopen Ollama.`
+      );
+    }
     throw new Error(
-      `Local Ollama unreachable at ${baseUrl} (${msg}). Ensure "ollama serve" is running with OLLAMA_ORIGINS="*", or switch to Cloud API in Settings.`
+      `Local Ollama unreachable at ${baseUrl} (${msg}). Start Ollama with OLLAMA_ORIGINS="*" ollama serve, or switch to Cloud API in Settings.`
     );
   }
 }
 
-export async function fetchOllamaModels(baseUrl: string): Promise<OllamaModelInfo[]> {
-  const proxyResp = await fetch('/api/ollama/tags', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ baseUrl }),
-  }).catch(() => null);
+export async function fetchOllamaModels(rawBaseUrl: string): Promise<OllamaModelInfo[]> {
+  const baseUrl = normalizeOllamaBaseUrl(rawBaseUrl);
+  const inTauri = isTauriRuntime();
 
-  if (proxyResp && proxyResp.ok) {
-    const data = (await proxyResp.json()) as { models?: OllamaModelInfo[] };
-    return Array.isArray(data.models) ? data.models : [];
+  let proxyErrorMsg: string | null = null;
+  if (!inTauri) {
+    const proxyResp = await fetch('/api/ollama/tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ baseUrl }),
+    }).catch(() => null);
+
+    if (proxyResp) {
+      const { data } = await readJsonResponse<{ models?: OllamaModelInfo[]; error?: string }>(proxyResp);
+      if (proxyResp.ok && data && Array.isArray(data.models)) {
+        return data.models;
+      }
+      if (data?.error) {
+        proxyErrorMsg = data.error;
+      }
+    }
   }
 
   try {
-    const directResp = await fetch(`${baseUrl.replace(/\/$/, '')}/api/tags`);
+    const directResp = await fetch(`${baseUrl}/api/tags`);
+    const { data, rawText } = await readJsonResponse<{
+      models?: OllamaModelInfo[];
+      error?: string;
+    }>(directResp);
+
     if (!directResp.ok) {
-      throw new Error(`HTTP ${directResp.status}`);
-    }
-    const data = (await directResp.json()) as { models?: OllamaModelInfo[] };
-    return Array.isArray(data.models) ? data.models : [];
-  } catch {
-    if (proxyResp) {
-      const proxyErr = (await proxyResp.json().catch(() => null)) as { error?: string } | null;
-      if (proxyErr?.error) {
-        throw new Error(proxyErr.error);
+      const detail = data?.error || rawText.trim() || `HTTP ${directResp.status}`;
+      if (directResp.status === 403) {
+        throw new Error(
+          `Ollama blocked the connection (HTTP 403). On macOS, run: launchctl setenv OLLAMA_ORIGINS "*" then quit and reopen Ollama.`
+        );
       }
+      throw new Error(`Ollama returned HTTP ${directResp.status}: ${detail}`);
+    }
+
+    if (!data) {
+      throw new Error(`Unexpected non-JSON response from ${baseUrl}/api/tags.`);
+    }
+
+    return Array.isArray(data.models) ? data.models : [];
+  } catch (directError) {
+    if (proxyErrorMsg) {
+      throw new Error(proxyErrorMsg);
+    }
+    const msg = directError instanceof Error ? directError.message : 'Connection failed';
+    if (msg.startsWith('Ollama ') || msg.startsWith('Unexpected non-JSON')) {
+      throw new Error(msg);
+    }
+    if (inTauri) {
+      throw new Error(
+        `Could not connect to Ollama at ${baseUrl} (${msg}). Ensure the Ollama app is open. If macOS blocks local origins, run: launchctl setenv OLLAMA_ORIGINS "*" then quit and reopen Ollama.`
+      );
     }
     throw new Error(
-      `Could not connect to Ollama at ${baseUrl}. Start Ollama locally or set OLLAMA_ORIGINS="*" when accessing from a remote browser.`
+      `Could not connect to Ollama at ${baseUrl}. Start Ollama locally or set OLLAMA_ORIGINS="*" when accessing from a browser.`
     );
   }
 }
@@ -126,18 +230,23 @@ export async function proofreadText(
   }
 
   if (settings.provider === 'cloud') {
+    if (isTauriRuntime()) {
+      throw new Error(
+        'Cloud API is only available in the hosted web app. Switch to Local Ollama in Settings for the standalone desktop app.'
+      );
+    }
     const response = await fetch('/api/ai/proofread', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, model: settings.cloudModel }),
     });
-    const data = (await response.json()) as {
+    const { data } = await readJsonResponse<{
       issues?: RawProofreadIssue[];
       model?: string;
       error?: string;
-    };
-    if (!response.ok) {
-      throw new Error(data.error || `Proofread failed (HTTP ${response.status})`);
+    }>(response);
+    if (!response.ok || !data) {
+      throw new Error(data?.error || `Proofread failed (HTTP ${response.status})`);
     }
     return {
       issues: Array.isArray(data.issues) ? data.issues : [],
@@ -175,19 +284,24 @@ export async function rewriteText(
   settings: AiSettings
 ): Promise<RewriteApiResponse> {
   if (settings.provider === 'cloud') {
+    if (isTauriRuntime()) {
+      throw new Error(
+        'Cloud API is only available in the hosted web app. Switch to Local Ollama in Settings for the standalone desktop app.'
+      );
+    }
     const response = await fetch('/api/ai/rewrite', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, instructions, model: settings.cloudModel }),
     });
-    const data = (await response.json()) as {
+    const { data } = await readJsonResponse<{
       revisedHtml?: string;
       changesSummary?: string[];
       model?: string;
       error?: string;
-    };
-    if (!response.ok) {
-      throw new Error(data.error || `Rewrite failed (HTTP ${response.status})`);
+    }>(response);
+    if (!response.ok || !data) {
+      throw new Error(data?.error || `Rewrite failed (HTTP ${response.status})`);
     }
     return {
       revisedHtml: sanitizeHtmlForEditor(data.revisedHtml || ''),

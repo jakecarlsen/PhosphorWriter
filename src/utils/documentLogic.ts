@@ -299,3 +299,23 @@ export function markdownToHtml(markdown: string): string {
   closeLists();
   return htmlParts.join('');
 }
+
+export function normalizeOllamaBaseUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    return 'http://127.0.0.1:11434';
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    throw new Error('Invalid Ollama Server URL. Use a format like http://127.0.0.1:11434');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Ollama Server URL must start with http:// or https://');
+  }
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${normalizedPath}`;
+}
+

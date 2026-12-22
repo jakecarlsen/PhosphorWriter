@@ -100,6 +100,7 @@ node -e '
   conf.version = "1.0.0";
   conf.identifier = "com.phosphorwrite.editor";
   conf.app = conf.app || {};
+  conf.app.security = { ...(conf.app.security || {}), csp: null };
   conf.app.windows = [
     {
       title: "PhosphorWrite",

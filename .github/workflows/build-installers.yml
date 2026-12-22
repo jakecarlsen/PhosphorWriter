@@ -73,6 +73,7 @@ jobs:
               beforeBuildCommand: "npm run build"
             };
             conf.app = conf.app || {};
+            conf.app.security = { ...(conf.app.security || {}), csp: null };
             conf.app.windows = [
               {
                 title: "PhosphorWrite",
@@ -159,6 +160,8 @@ jobs:
             conf.productName = "PhosphorWrite";
             conf.version = "1.0.0";
             conf.identifier = "com.phosphorwrite.editor";
+            conf.app = conf.app || {};
+            conf.app.security = { ...(conf.app.security || {}), csp: null };
             conf.bundle = { ...(conf.bundle || {}), active: true, targets: "all" };
             fs.writeFileSync(path, JSON.stringify(conf, null, 2));
           '

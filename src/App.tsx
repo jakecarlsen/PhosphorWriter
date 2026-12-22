@@ -29,7 +29,7 @@ import {
   ProofreadDecorations,
   proofreadPluginKey,
 } from './extensions/proofreadPlugin';
-import { proofreadText, rewriteText } from './services/aiService';
+import { isTauriRuntime, proofreadText, rewriteText } from './services/aiService';
 import { TopBar } from './components/TopBar';
 import { FormatToolbar } from './components/FormatToolbar';
 import { OutlineSidebar } from './components/OutlineSidebar';
@@ -72,16 +72,30 @@ interface StoredPrefs {
 }
 
 function loadInitialPrefs(): StoredPrefs {
+  const inTauri = isTauriRuntime();
+  const runtimeDefaults: AiSettings = {
+    ...DEFAULT_AI_SETTINGS,
+    provider: inTauri ? 'ollama' : 'cloud',
+  };
+
   try {
     const raw = localStorage.getItem(STORAGE_PREFS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StoredPrefs>;
+      const mergedAi: AiSettings = {
+        ...runtimeDefaults,
+        ...(parsed.aiSettings ?? {}),
+      };
+      // Standalone Tauri app has no Express /api/ai/* backend — keep Local Ollama active
+      if (inTauri && mergedAi.provider === 'cloud') {
+        mergedAi.provider = 'ollama';
+      }
       return {
         theme: parsed.theme ?? 'amber',
         fontChoice: parsed.fontChoice ?? 'mono',
         printLayout: Boolean(parsed.printLayout),
         proofreadEnabled: parsed.proofreadEnabled ?? true,
-        aiSettings: { ...DEFAULT_AI_SETTINGS, ...(parsed.aiSettings ?? {}) },
+        aiSettings: mergedAi,
       };
     }
   } catch {
@@ -92,7 +106,7 @@ function loadInitialPrefs(): StoredPrefs {
     fontChoice: 'mono',
     printLayout: false,
     proofreadEnabled: true,
-    aiSettings: DEFAULT_AI_SETTINGS,
+    aiSettings: runtimeDefaults,
   };
 }
 
