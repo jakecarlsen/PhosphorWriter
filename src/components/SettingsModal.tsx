@@ -76,13 +76,14 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-const RECOMMENDED_LOCAL_MODELS = [
-  'gemma4:12b',
-  'gemma3:12b',
-  'gemma3:4b',
-  'qwen2.5:14b',
-  'llama3.2:latest',
-  'mistral-nemo:latest',
+const RECOMMENDED_LOCAL_MODELS: Array<{ tag: string; note: string }> = [
+  { tag: 'gemma4:e4b', note: 'Fast · 4B' },
+  { tag: 'gemma4:e2b', note: 'Fastest · 2B' },
+  { tag: 'gemma3:4b', note: 'Light · 4B' },
+  { tag: 'gemma3:1b', note: 'Tiny · 1B' },
+  { tag: 'gemma4:12b', note: 'Deep · 12B' },
+  { tag: 'gemma3:12b', note: '12B' },
+  { tag: 'qwen2.5:7b', note: '7B' },
 ];
 
 const SHORTCUTS = [
@@ -95,6 +96,7 @@ const SHORTCUTS = [
   { keys: 'Ctrl / Cmd + F', action: 'Find and replace' },
   { keys: 'Ctrl / Cmd + P', action: 'Print document' },
   { keys: 'Ctrl / Cmd + Shift + P', action: 'Toggle background AI proofreading' },
+  { keys: 'Ctrl / Cmd + Shift + E', action: 'Toggle Long Editing Pass mode' },
   { keys: 'Ctrl / Cmd + Shift + R', action: 'Toggle AI rewrite permission bar' },
   { keys: 'Ctrl / Cmd + Shift + F', action: 'Toggle distraction-free focus mode' },
   { keys: 'Ctrl / Cmd + /', action: 'Open AI settings & shortcuts' },
@@ -305,15 +307,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div>
                     <p className="mb-1.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      Quick-select or upgrade model:
+                      Quick-select lightweight / fast or full local models (run <code className="font-mono">ollama pull &lt;tag&gt;</code> first):
                     </p>
                     <div className="flex flex-wrap gap-1.5">
-                      {RECOMMENDED_LOCAL_MODELS.map((tag) => (
+                      {RECOMMENDED_LOCAL_MODELS.map(({ tag, note }) => (
                         <button
                           key={tag}
                           type="button"
                           onClick={() => onUpdateSettings({ ...settings, ollamaModel: tag })}
-                          className="px-2.5 py-1 rounded border font-mono text-[11px] cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border font-mono text-[11px] cursor-pointer"
                           style={{
                             backgroundColor:
                               settings.ollamaModel === tag ? 'var(--accent)' : 'var(--bg-surface)',
@@ -323,7 +325,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               settings.ollamaModel === tag ? 'var(--accent)' : 'var(--border-subtle)',
                           }}
                         >
-                          {tag}
+                          <span>{tag}</span>
+                          <span className="opacity-70 text-[10px]">({note})</span>
                         </button>
                       ))}
                     </div>
@@ -432,6 +435,105 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </p>
                 </div>
               )}
+
+              {/* Novel & Short-Context Rolling Window Settings */}
+              <div
+                className="space-y-3 p-4 rounded border"
+                style={{
+                  backgroundColor: 'var(--bg-sheet)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <div>
+                  <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Long-Document &amp; Novel Context Window
+                  </p>
+                  <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    Instead of sending a 300-page manuscript all at once, PhosphorWrite checks only a small
+                    rolling window of paragraphs — ideal for fast, lightweight Gemma models.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="block space-y-1">
+                    <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Writing Look-Back
+                    </span>
+                    <select
+                      value={settings.lookbackParagraphs}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          ...settings,
+                          lookbackParagraphs: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded border text-xs"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <option value={2}>Last 2 ¶ (fast)</option>
+                      <option value={3}>Last 3 ¶ (balanced)</option>
+                      <option value={4}>Last 4 ¶</option>
+                      <option value={6}>Last 6 ¶</option>
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Edit Pass Look-Ahead
+                    </span>
+                    <select
+                      value={settings.editPassAheadParagraphs}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          ...settings,
+                          editPassAheadParagraphs: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded border text-xs"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <option value={2}>+2 ¶ ahead</option>
+                      <option value={3}>+3 ¶ ahead</option>
+                      <option value={4}>+4 ¶ ahead (bal.)</option>
+                      <option value={6}>+6 ¶ ahead</option>
+                      <option value={8}>+8 ¶ ahead</option>
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Max Chunk Budget
+                    </span>
+                    <select
+                      value={settings.maxWindowChars}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          ...settings,
+                          maxWindowChars: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded border text-xs"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <option value={1800}>1,800 chars (1B–4B)</option>
+                      <option value={3000}>3,000 chars (bal.)</option>
+                      <option value={5000}>5,000 chars (12B+)</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
 
               {/* Display & Proofread Cadence */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">

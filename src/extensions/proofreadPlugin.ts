@@ -2,7 +2,11 @@ import { Extension } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
-import type { ProseMirrorIssueRange, RawProofreadIssue } from '../types/editor';
+import type {
+  ProseMirrorIssueRange,
+  RawProofreadIssue,
+  TextBlockSpan,
+} from '../types/editor';
 import { resolveIssueRanges } from '../utils/documentLogic';
 
 export const proofreadPluginKey = new PluginKey<ProofreadPluginState>('proofreadDecorations');
@@ -11,6 +15,8 @@ export interface ProofreadPluginState {
   enabled: boolean;
   issues: ProseMirrorIssueRange[];
   activeIssueId: string | null;
+  /** Subtle node highlight spans for Long Editing Pass active window */
+  activeWindowRanges: Array<{ from: number; to: number }>;
 }
 
 export interface ProofreadExtensionOptions {
@@ -18,16 +24,56 @@ export interface ProofreadExtensionOptions {
 }
 
 /**
- * Extracts plain text from a ProseMirror document along with a 1:1 character index -> PM position table,
- * then maps AI-flagged spelling/grammar quotes to exact ProseMirror [pmFrom, pmTo] spans.
+ * Collects all non-empty textblocks (paragraphs, headings, list items) with their
+ * exact ProseMirror node positions so rolling look-back and Long Edit Pass windows
+ * can slice novel-length manuscripts cleanly without scanning the entire book.
+ */
+export function extractTextBlocks(doc: PMNode): TextBlockSpan[] {
+  const blocks: TextBlockSpan[] = [];
+  doc.descendants((node, pos) => {
+    if (node.isBlock && node.isTextblock) {
+      const text = node.textContent;
+      if (text.trim().length > 0) {
+        blocks.push({
+          index: blocks.length,
+          nodePos: pos,
+          nodeEnd: pos + node.nodeSize,
+          text,
+        });
+      }
+      return false;
+    }
+    return true;
+  });
+  return blocks;
+}
+
+/**
+ * Extracts plain text from a ProseMirror document along with a 1:1 character index -> PM position table.
  */
 export function extractTextWithPosMap(doc: PMNode): { text: string; posMap: number[] } {
+  return extractWindowTextWithPosMap(doc, 0, doc.content.size);
+}
+
+/**
+ * Extracts plain text and 1:1 PM position map strictly within [pmFrom, pmTo] — O(window size)
+ * even on 300+ page novels.
+ */
+export function extractWindowTextWithPosMap(
+  doc: PMNode,
+  pmFrom: number,
+  pmTo: number
+): { text: string; posMap: number[] } {
+  const safeFrom = Math.max(0, Math.min(doc.content.size, pmFrom));
+  const safeTo = Math.max(safeFrom, Math.min(doc.content.size, pmTo));
   const chunks: string[] = [];
   const posMap: number[] = [];
   let isFirstBlock = true;
 
-  doc.descendants((node, pos) => {
+  doc.nodesBetween(safeFrom, safeTo, (node, pos) => {
     if (node.isBlock && node.isTextblock) {
+      const nodeEnd = pos + node.nodeSize;
+      if (nodeEnd <= safeFrom || pos >= safeTo) return false;
       if (!isFirstBlock) {
         chunks.push('\n');
         posMap.push(pos);
@@ -37,9 +83,14 @@ export function extractTextWithPosMap(doc: PMNode): { text: string; posMap: numb
     }
     if (node.isText && node.text) {
       const value = node.text;
-      chunks.push(value);
-      for (let i = 0; i < value.length; i++) {
-        posMap.push(pos + i);
+      const startOffset = Math.max(0, safeFrom - pos);
+      const endOffset = Math.min(value.length, safeTo - pos);
+      if (endOffset > startOffset) {
+        const sliced = value.slice(startOffset, endOffset);
+        chunks.push(sliced);
+        for (let i = startOffset; i < endOffset; i++) {
+          posMap.push(pos + i);
+        }
       }
       return false;
     }
@@ -49,11 +100,13 @@ export function extractTextWithPosMap(doc: PMNode): { text: string; posMap: numb
   return { text: chunks.join(''), posMap };
 }
 
-export function mapRawIssuesToProseMirror(
+export function mapRawIssuesToWindowProseMirror(
   doc: PMNode,
-  rawIssues: RawProofreadIssue[]
+  rawIssues: RawProofreadIssue[],
+  pmFrom: number,
+  pmTo: number
 ): ProseMirrorIssueRange[] {
-  const { text, posMap } = extractTextWithPosMap(doc);
+  const { text, posMap } = extractWindowTextWithPosMap(doc, pmFrom, pmTo);
   const resolved = resolveIssueRanges(text, rawIssues);
   const mapped: ProseMirrorIssueRange[] = [];
 
@@ -61,14 +114,26 @@ export function mapRawIssuesToProseMirror(
     if (issue.from < 0 || issue.to <= issue.from || issue.to - 1 >= posMap.length) {
       continue;
     }
-    const pmFrom = posMap[issue.from];
-    const pmTo = posMap[issue.to - 1] + 1;
-    if (pmFrom >= 0 && pmTo > pmFrom && pmTo <= doc.content.size) {
-      mapped.push({ ...issue, pmFrom, pmTo });
+    const mappedFrom = posMap[issue.from];
+    const mappedTo = posMap[issue.to - 1] + 1;
+    if (mappedFrom >= 0 && mappedTo > mappedFrom && mappedTo <= doc.content.size) {
+      mapped.push({
+        ...issue,
+        id: `issue-${mappedFrom}-${mappedTo}-${issue.original.slice(0, 12)}`,
+        pmFrom: mappedFrom,
+        pmTo: mappedTo,
+      });
     }
   }
 
   return mapped;
+}
+
+export function mapRawIssuesToProseMirror(
+  doc: PMNode,
+  rawIssues: RawProofreadIssue[]
+): ProseMirrorIssueRange[] {
+  return mapRawIssuesToWindowProseMirror(doc, rawIssues, 0, doc.content.size);
 }
 
 export const ProofreadDecorations = Extension.create<ProofreadExtensionOptions>({
@@ -88,7 +153,7 @@ export const ProofreadDecorations = Extension.create<ProofreadExtensionOptions>(
         key: proofreadPluginKey,
         state: {
           init() {
-            return { enabled: true, issues: [], activeIssueId: null };
+            return { enabled: true, issues: [], activeIssueId: null, activeWindowRanges: [] };
           },
           apply(tr, prev) {
             const meta = tr.getMeta(proofreadPluginKey) as Partial<ProofreadPluginState> | undefined;
@@ -97,9 +162,13 @@ export const ProofreadDecorations = Extension.create<ProofreadExtensionOptions>(
                 enabled: meta.enabled ?? prev.enabled,
                 issues: meta.issues ?? prev.issues,
                 activeIssueId: meta.activeIssueId !== undefined ? meta.activeIssueId : prev.activeIssueId,
+                activeWindowRanges:
+                  meta.activeWindowRanges !== undefined
+                    ? meta.activeWindowRanges
+                    : prev.activeWindowRanges,
               };
             }
-            if (tr.docChanged && prev.issues.length > 0) {
+            if (tr.docChanged && (prev.issues.length > 0 || prev.activeWindowRanges.length > 0)) {
               const remapped: ProseMirrorIssueRange[] = [];
               for (const issue of prev.issues) {
                 const nextFrom = tr.mapping.map(issue.pmFrom, 1);
@@ -111,7 +180,13 @@ export const ProofreadDecorations = Extension.create<ProofreadExtensionOptions>(
                   }
                 }
               }
-              return { ...prev, issues: remapped };
+              const remappedWindows = prev.activeWindowRanges
+                .map((r) => ({
+                  from: tr.mapping.map(r.from, -1),
+                  to: tr.mapping.map(r.to, 1),
+                }))
+                .filter((r) => r.from >= 0 && r.to > r.from && r.to <= tr.doc.content.size);
+              return { ...prev, issues: remapped, activeWindowRanges: remappedWindows };
             }
             return prev;
           },
@@ -119,20 +194,41 @@ export const ProofreadDecorations = Extension.create<ProofreadExtensionOptions>(
         props: {
           decorations(state) {
             const pluginState = proofreadPluginKey.getState(state);
-            if (!pluginState || !pluginState.enabled || pluginState.issues.length === 0) {
+            if (!pluginState || !pluginState.enabled) {
               return DecorationSet.empty;
             }
-            const decorations = pluginState.issues
-              .filter((issue) => issue.pmFrom >= 0 && issue.pmTo <= state.doc.content.size && issue.pmTo > issue.pmFrom)
-              .map((issue) =>
-                Decoration.inline(issue.pmFrom, issue.pmTo, {
-                  class:
-                    `pw-issue pw-issue-${issue.category}` +
-                    (pluginState.activeIssueId === issue.id ? ' pw-issue-active' : ''),
-                  'data-issue-id': issue.id,
-                  title: `${issue.category === 'spelling' ? 'Spelling' : 'Grammar'}: ${issue.explanation}`,
-                })
-              );
+            const decorations: Decoration[] = [];
+
+            for (const range of pluginState.activeWindowRanges) {
+              if (range.from >= 0 && range.to <= state.doc.content.size && range.to > range.from) {
+                const node = state.doc.nodeAt(range.from);
+                if (node && node.isBlock && range.from + node.nodeSize === range.to) {
+                  decorations.push(
+                    Decoration.node(range.from, range.to, {
+                      class: 'pw-edit-pass-block',
+                    })
+                  );
+                }
+              }
+            }
+
+            for (const issue of pluginState.issues) {
+              if (issue.pmFrom >= 0 && issue.pmTo <= state.doc.content.size && issue.pmTo > issue.pmFrom) {
+                decorations.push(
+                  Decoration.inline(issue.pmFrom, issue.pmTo, {
+                    class:
+                      `pw-issue pw-issue-${issue.category}` +
+                      (pluginState.activeIssueId === issue.id ? ' pw-issue-active' : ''),
+                    'data-issue-id': issue.id,
+                    title: `${issue.category === 'spelling' ? 'Spelling' : 'Grammar'}: ${issue.explanation}`,
+                  })
+                );
+              }
+            }
+
+            if (decorations.length === 0) {
+              return DecorationSet.empty;
+            }
             return DecorationSet.create(state.doc, decorations);
           },
           handleDOMEvents: {
@@ -164,3 +260,4 @@ export const ProofreadDecorations = Extension.create<ProofreadExtensionOptions>(
     ];
   },
 });
+

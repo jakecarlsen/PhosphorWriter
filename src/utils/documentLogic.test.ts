@@ -2,13 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildOutlineTree,
+  computeEditPassNextStart,
   computeMetrics,
   findActiveHeadingId,
+  findBlockIndexAtPos,
   htmlToMarkdown,
   markdownToHtml,
+  mergeWindowIssues,
   normalizeOllamaBaseUrl,
   resolveIssueRanges,
   sanitizeHtmlForEditor,
+  selectEditPassWindow,
+  selectLookbackWindow,
 } from './documentLogic';
 
 test('computeMetrics handles empty text cleanly', () => {
@@ -140,4 +145,76 @@ test('normalizeOllamaBaseUrl cleans whitespace, missing scheme, trailing slashes
   assert.equal(normalizeOllamaBaseUrl('https://ollama.local:11434/api/'), 'https://ollama.local:11434/api');
   assert.throws(() => normalizeOllamaBaseUrl('http://[invalid'), /Invalid Ollama Server URL/);
 });
+
+test('selectLookbackWindow scans only the last N paragraphs behind cursor and respects maxChars', () => {
+  const blocks = Array.from({ length: 10 }, (_, i) => ({
+    index: i,
+    nodePos: i * 100,
+    nodeEnd: i * 100 + 80,
+    text: `Paragraph ${i + 1}: ` + 'x'.repeat(200),
+  }));
+
+  assert.equal(findBlockIndexAtPos(blocks, 650), 6);
+
+  // Look back 3 paragraphs from paragraph index 6 -> covers indices 4, 5, 6
+  const win = selectLookbackWindow(blocks, 650, 3, 3000);
+  assert.ok(win);
+  assert.equal(win.mode, 'writing-lookback');
+  assert.equal(win.startIndex, 4);
+  assert.equal(win.endIndex, 6);
+  assert.equal(win.pmFrom, 400);
+  assert.equal(win.pmTo, 680);
+
+  // Tight char cap for short-context models (each block is ~214 chars -> max 500 chars fits 2 blocks)
+  const tightWin = selectLookbackWindow(blocks, 650, 5, 500);
+  assert.ok(tightWin);
+  assert.equal(tightWin.startIndex, 5);
+  assert.equal(tightWin.endIndex, 6);
+});
+
+test('selectEditPassWindow looks forward from cursor paragraph without reading the whole novel', () => {
+  const blocks = Array.from({ length: 20 }, (_, i) => ({
+    index: i,
+    nodePos: i * 50,
+    nodeEnd: i * 50 + 40,
+    text: `Novel paragraph ${i + 1} content.`,
+  }));
+
+  const pass = selectEditPassWindow(blocks, 10, 4, 3000);
+  assert.ok(pass);
+  assert.equal(pass.mode, 'edit-pass');
+  assert.equal(pass.startIndex, 10);
+  assert.equal(pass.endIndex, 13);
+  assert.equal(pass.blockRanges.length, 4);
+  assert.equal(pass.totalBlocks, 20);
+});
+
+test('computeEditPassNextStart rolls window forward smoothly as cursor advances', () => {
+  // Window covers paragraphs 10..13 of 20
+  assert.equal(computeEditPassNextStart(10, 13, 10, 20), null);
+  assert.equal(computeEditPassNextStart(10, 13, 12, 20), null);
+  // Reaching final checked paragraph (13) triggers smooth forward slide starting at 13
+  assert.equal(computeEditPassNextStart(10, 13, 13, 20), 13);
+  // Jumping ahead to paragraph 17 re-anchors at 17
+  assert.equal(computeEditPassNextStart(10, 13, 17, 20), 17);
+  // Already at end of novel (16..19 of 20) -> does not loop
+  assert.equal(computeEditPassNextStart(16, 19, 19, 20), null);
+});
+
+test('mergeWindowIssues replaces issues inside window while preserving earlier/later issues', () => {
+  const existing = [
+    { id: 'old-1', original: 'a', suggestion: 'an', category: 'grammar' as const, explanation: '', from: 0, to: 1, pmFrom: 10, pmTo: 11 },
+    { id: 'old-in-win', original: 'teh', suggestion: 'the', category: 'spelling' as const, explanation: '', from: 0, to: 3, pmFrom: 220, pmTo: 223 },
+    { id: 'old-after', original: 'recieve', suggestion: 'receive', category: 'spelling' as const, explanation: '', from: 0, to: 7, pmFrom: 900, pmTo: 907 },
+  ];
+  const fresh = [
+    { id: 'new-in-win', original: 'definately', suggestion: 'definitely', category: 'spelling' as const, explanation: '', from: 0, to: 10, pmFrom: 250, pmTo: 260 },
+  ];
+  const merged = mergeWindowIssues(existing, fresh, 200, 400);
+  assert.deepEqual(
+    merged.map((m) => m.id),
+    ['old-1', 'new-in-win', 'old-after']
+  );
+});
+
 

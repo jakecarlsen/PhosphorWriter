@@ -17,6 +17,7 @@ import {
   Minus,
   Quote,
   Redo2,
+  ScanText,
   Search,
   SpellCheck,
   Strikethrough,
@@ -33,6 +34,7 @@ interface FormatToolbarProps {
   printLayout: boolean;
   focusMode: boolean;
   proofreadEnabled: boolean;
+  editPassActive: boolean;
   rewriteAllowed: boolean;
   findOpen: boolean;
   onChangeTheme: (theme: ThemeMode) => void;
@@ -40,6 +42,7 @@ interface FormatToolbarProps {
   onTogglePrintLayout: () => void;
   onToggleFocusMode: () => void;
   onToggleProofread: () => void;
+  onToggleEditPass: () => void;
   onToggleRewriteAllowed: () => void;
   onToggleFind: () => void;
   onRequestInsertLink: () => void;
@@ -69,7 +72,7 @@ const ToolbarBtn: React.FC<ToolbarBtnProps> = ({
     aria-label={label}
     aria-pressed={active}
     title={title || label}
-    className="inline-flex items-center justify-center w-8 h-8 rounded transition-colors shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed focus-visible:outline-2"
+    className="inline-flex items-center justify-center w-7 h-7 rounded transition-colors shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed focus-visible:outline-2"
     style={{
       backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
       color: active ? 'var(--accent)' : 'var(--text-secondary)',
@@ -83,7 +86,7 @@ const ToolbarBtn: React.FC<ToolbarBtnProps> = ({
 const Divider: React.FC = () => (
   <span
     aria-hidden="true"
-    className="w-px h-5 mx-1 shrink-0"
+    className="w-px h-4 mx-0.5 shrink-0"
     style={{ backgroundColor: 'var(--border-subtle)' }}
   />
 );
@@ -95,6 +98,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   printLayout,
   focusMode,
   proofreadEnabled,
+  editPassActive,
   rewriteAllowed,
   findOpen,
   onChangeTheme,
@@ -102,6 +106,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onTogglePrintLayout,
   onToggleFocusMode,
   onToggleProofread,
+  onToggleEditPass,
   onToggleRewriteAllowed,
   onToggleFind,
   onRequestInsertLink,
@@ -162,7 +167,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           aria-label="Paragraph style"
           value={currentHeading}
           onChange={(e) => handleHeadingChange(e.target.value)}
-          className="h-8 px-2 text-xs rounded border cursor-pointer focus-visible:outline-2"
+          className="h-7 px-1.5 text-xs rounded border cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: 'var(--bg-elevated)',
             borderColor: 'var(--border-subtle)',
@@ -170,7 +175,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
             outlineColor: 'var(--accent)',
           }}
         >
-          <option value="p">Normal text</option>
+          <option value="p">Normal</option>
           <option value="h1">Heading 1</option>
           <option value="h2">Heading 2</option>
           <option value="h3">Heading 3</option>
@@ -180,7 +185,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           aria-label="Editor typeface"
           value={fontChoice}
           onChange={(e) => onChangeFont(e.target.value as EditorFontChoice)}
-          className="h-8 px-2 ml-1 text-xs rounded border cursor-pointer focus-visible:outline-2"
+          className="h-7 px-1.5 ml-1 text-xs rounded border cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: 'var(--bg-elevated)',
             borderColor: 'var(--border-subtle)',
@@ -313,7 +318,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       </div>
 
       {/* Right: AI Guardrails, Layout & Visual Theme Switcher */}
-      <div className="flex items-center gap-2 shrink-0 pl-2">
+      <div className="flex items-center gap-1.5 shrink-0 pl-1">
         {/* Background Spelling & Grammar Toggle */}
         <button
           type="button"
@@ -325,7 +330,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               ? 'Background AI spelling & grammar is ON (click for distraction-free mode)'
               : 'Proofreading is OFF — distraction-free writing'
           }
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: proofreadEnabled ? 'var(--accent-soft)' : 'transparent',
             borderColor: proofreadEnabled ? 'var(--accent)' : 'var(--border-subtle)',
@@ -337,6 +342,24 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           <span>Proofread {proofreadEnabled ? 'On' : 'Off'}</span>
         </button>
 
+        {/* Long Document Rolling Edit Pass Toggle */}
+        <button
+          type="button"
+          aria-pressed={editPassActive}
+          onClick={onToggleEditPass}
+          title="Long Editing Pass: start at your cursor and roll forward a few paragraphs at a time (Ctrl/Cmd+Shift+E)"
+          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          style={{
+            backgroundColor: editPassActive ? 'var(--accent)' : 'transparent',
+            borderColor: editPassActive ? 'var(--accent)' : 'var(--border-subtle)',
+            color: editPassActive ? 'var(--accent-fg)' : 'var(--text-secondary)',
+            outlineColor: 'var(--accent)',
+          }}
+        >
+          <ScanText className="w-3.5 h-3.5" />
+          <span>Edit Pass</span>
+        </button>
+
         {/* Explicit Permission Gate for AI Rewriting */}
         <button
           type="button"
@@ -344,7 +367,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           aria-checked={rewriteAllowed}
           onClick={onToggleRewriteAllowed}
           title="Grant explicit permission for AI rewriting and open the revision prompt bar"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: rewriteAllowed ? 'var(--accent)' : 'var(--bg-elevated)',
             borderColor: rewriteAllowed ? 'var(--accent)' : 'var(--border-strong)',

@@ -9,6 +9,7 @@ import type {
   AiSettings,
   EditorFontChoice,
   FlatHeading,
+  ProofreadWindowSelection,
   ProseMirrorIssueRange,
   RewriteResult,
   ThemeMode,
@@ -17,15 +18,21 @@ import type {
 import { DEFAULT_DOCUMENTS } from './data/seedDocuments';
 import {
   buildOutlineTree,
+  computeEditPassNextStart,
   computeMetrics,
   findActiveHeadingId,
+  findBlockIndexAtPos,
   htmlToMarkdown,
   markdownToHtml,
+  mergeWindowIssues,
   sanitizeHtmlForEditor,
+  selectEditPassWindow,
+  selectLookbackWindow,
 } from './utils/documentLogic';
 import {
+  extractTextBlocks,
   extractTextWithPosMap,
-  mapRawIssuesToProseMirror,
+  mapRawIssuesToWindowProseMirror,
   ProofreadDecorations,
   proofreadPluginKey,
 } from './extensions/proofreadPlugin';
@@ -35,6 +42,7 @@ import { FormatToolbar } from './components/FormatToolbar';
 import { OutlineSidebar } from './components/OutlineSidebar';
 import { StatusBar } from './components/StatusBar';
 import { RewritePromptBar, SideBySideRevisionPane } from './components/RewriteStudio';
+import { EditPassBar } from './components/EditPassBar';
 import { IssuePopover } from './components/IssuePopover';
 import { SettingsModal } from './components/SettingsModal';
 
@@ -48,6 +56,9 @@ const DEFAULT_AI_SETTINGS: AiSettings = {
   cloudModel: 'gemini-helium',
   autoCheckDelayMs: 2500,
   crtScanlines: true,
+  lookbackParagraphs: 3,
+  editPassAheadParagraphs: 4,
+  maxWindowChars: 3000,
 };
 
 function loadInitialDocuments(): WriterDocument[] {
@@ -135,7 +146,7 @@ export default function App() {
   const [rewriteSelectionRange, setRewriteSelectionRange] = useState<{ from: number; to: number } | null>(null);
   const [copiedRevision, setCopiedRevision] = useState<boolean>(false);
 
-  // Live outline, metrics, and proofread state
+  // Live outline, metrics, and windowed proofread state
   const [flatHeadings, setFlatHeadings] = useState<FlatHeading[]>([]);
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
   const [plainText, setPlainText] = useState<string>('');
@@ -144,6 +155,11 @@ export default function App() {
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
   const [proofreadStatus, setProofreadStatus] = useState<'idle' | 'checking' | 'error'>('idle');
   const [proofreadError, setProofreadError] = useState<string | null>(null);
+
+  // Long Editing Pass mode (cursor-anchored rolling forward window for novel-length manuscripts)
+  const [editPassActive, setEditPassActive] = useState<boolean>(false);
+  const [editPassAutoFollow, setEditPassAutoFollow] = useState<boolean>(true);
+  const [editPassWindow, setEditPassWindow] = useState<ProofreadWindowSelection | null>(null);
 
   // Find & Replace, Link Dialog, Settings Modal
   const [findOpen, setFindOpen] = useState<boolean>(false);
@@ -169,8 +185,16 @@ export default function App() {
   proofreadEnabledRef.current = proofreadEnabled;
   const aiSettingsRef = useRef(aiSettings);
   aiSettingsRef.current = aiSettings;
+  const editPassActiveRef = useRef(editPassActive);
+  editPassActiveRef.current = editPassActive;
+  const editPassAutoFollowRef = useRef(editPassAutoFollow);
+  editPassAutoFollowRef.current = editPassAutoFollow;
+  const editPassWindowRef = useRef<ProofreadWindowSelection | null>(editPassWindow);
+  editPassWindowRef.current = editPassWindow;
+  const runEditPassAtBlockRef = useRef<(startIndex: number, scrollIntoView?: boolean) => void>(() => {});
   const dismissedKeysRef = useRef<Set<string>>(new Set());
   const proofreadTimerRef = useRef<number | null>(null);
+  const editPassFollowTimerRef = useRef<number | null>(null);
   const proofreadReqIdRef = useRef<number>(0);
   const isSwitchingDocRef = useRef<boolean>(false);
 
@@ -298,6 +322,34 @@ export default function App() {
         }
       });
       setActiveHeadingId(findActiveHeadingId(headings, from));
+
+      // Long Editing Pass: automatically roll look-ahead window forward as cursor advances
+      if (
+        editPassActiveRef.current &&
+        editPassAutoFollowRef.current &&
+        proofreadEnabledRef.current &&
+        editPassWindowRef.current
+      ) {
+        const blocks = extractTextBlocks(ed.state.doc);
+        const cursorBlockIdx = findBlockIndexAtPos(blocks, from);
+        const curWin = editPassWindowRef.current;
+        const nextStart = computeEditPassNextStart(
+          curWin.startIndex,
+          curWin.endIndex,
+          cursorBlockIdx,
+          blocks.length
+        );
+        if (nextStart !== null) {
+          if (editPassFollowTimerRef.current) {
+            window.clearTimeout(editPassFollowTimerRef.current);
+          }
+          editPassFollowTimerRef.current = window.setTimeout(() => {
+            if (editPassActiveRef.current && editPassAutoFollowRef.current) {
+              runEditPassAtBlockRef.current(nextStart, false);
+            }
+          }, 350);
+        }
+      }
     },
   });
 
@@ -323,50 +375,158 @@ export default function App() {
     setActiveHeadingId(findActiveHeadingId(headings, editor.state.selection.from));
   }, [editor]);
 
-  // Push proofread decoration state into ProseMirror whenever enabled/issues/active change
+  // Push proofread decoration state (underlines + Edit Pass window rail) into ProseMirror
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     const tr = editor.state.tr.setMeta(proofreadPluginKey, {
       enabled: proofreadEnabled,
       issues: proofreadEnabled ? issues : [],
       activeIssueId: proofreadEnabled ? selectedIssueId : null,
+      activeWindowRanges:
+        proofreadEnabled && editPassActive && editPassWindow ? editPassWindow.blockRanges : [],
     });
     editor.view.dispatch(tr);
-  }, [editor, proofreadEnabled, issues, selectedIssueId]);
+  }, [editor, proofreadEnabled, issues, selectedIssueId, editPassActive, editPassWindow]);
 
-  // Run real AI background spelling & grammar check
+  // Proofread strictly within a small rolling paragraph window (never sends whole 300-page novel)
+  const runProofreadWindow = useCallback(
+    async (windowSel: ProofreadWindowSelection | null) => {
+      if (!editor || editor.isDestroyed || !proofreadEnabledRef.current) return;
+      if (!windowSel || windowSel.text.trim().length < 8) {
+        setProofreadStatus('idle');
+        setProofreadError(null);
+        return;
+      }
+
+      const reqId = ++proofreadReqIdRef.current;
+      setProofreadStatus('checking');
+      setProofreadError(null);
+
+      try {
+        const response = await proofreadText(windowSel.text, aiSettingsRef.current);
+        if (reqId !== proofreadReqIdRef.current || !proofreadEnabledRef.current || editor.isDestroyed) {
+          return;
+        }
+        const mapped = mapRawIssuesToWindowProseMirror(
+          editor.state.doc,
+          response.issues,
+          windowSel.pmFrom,
+          windowSel.pmTo
+        ).filter((item) => !dismissedKeysRef.current.has(`${item.original}::${item.suggestion}`));
+
+        setIssues((prev) => mergeWindowIssues(prev, mapped, windowSel.pmFrom, windowSel.pmTo));
+        setProofreadStatus('idle');
+      } catch (err) {
+        if (reqId !== proofreadReqIdRef.current) return;
+        setProofreadStatus('error');
+        setProofreadError(err instanceof Error ? err.message : 'Proofreading failed.');
+      }
+    },
+    [editor]
+  );
+
+  // Anchor & scan a specific starting paragraph in Long Editing Pass mode
+  const runEditPassAtBlock = useCallback(
+    (startIndex: number, scrollIntoView = false) => {
+      if (!editor || editor.isDestroyed) return;
+      const blocks = extractTextBlocks(editor.state.doc);
+      if (blocks.length === 0) {
+        setEditPassWindow(null);
+        return;
+      }
+      const settings = aiSettingsRef.current;
+      const win = selectEditPassWindow(
+        blocks,
+        startIndex,
+        settings.editPassAheadParagraphs,
+        settings.maxWindowChars
+      );
+      editPassWindowRef.current = win;
+      setEditPassWindow(win);
+
+      if (scrollIntoView && win) {
+        editor.chain().focus().setTextSelection(Math.min(editor.state.doc.content.size, win.pmFrom + 1)).scrollIntoView().run();
+      }
+      void runProofreadWindow(win);
+    },
+    [editor, runProofreadWindow]
+  );
+  runEditPassAtBlockRef.current = runEditPassAtBlock;
+
+  // Run rolling look-back check (Writing mode) or re-scan active chunk (Edit Pass mode)
   const runProofread = useCallback(async () => {
     if (!editor || editor.isDestroyed || !proofreadEnabledRef.current) return;
-    const { text } = extractTextWithPosMap(editor.state.doc);
-    if (text.trim().length < 8) {
+    const blocks = extractTextBlocks(editor.state.doc);
+    if (blocks.length === 0) {
       setIssues([]);
       setProofreadStatus('idle');
       setProofreadError(null);
       return;
     }
 
-    const reqId = ++proofreadReqIdRef.current;
-    setProofreadStatus('checking');
-    setProofreadError(null);
-
-    try {
-      const response = await proofreadText(text, aiSettingsRef.current);
-      if (reqId !== proofreadReqIdRef.current || !proofreadEnabledRef.current || editor.isDestroyed) {
-        return;
-      }
-      const mapped = mapRawIssuesToProseMirror(editor.state.doc, response.issues).filter(
-        (item) => !dismissedKeysRef.current.has(`${item.original}::${item.suggestion}`)
-      );
-      setIssues(mapped);
-      setProofreadStatus('idle');
-    } catch (err) {
-      if (reqId !== proofreadReqIdRef.current) return;
-      setProofreadStatus('error');
-      setProofreadError(err instanceof Error ? err.message : 'Proofreading failed.');
+    const settings = aiSettingsRef.current;
+    if (editPassActiveRef.current) {
+      const startIdx =
+        editPassWindowRef.current?.startIndex ??
+        Math.max(0, findBlockIndexAtPos(blocks, editor.state.selection.from));
+      runEditPassAtBlock(startIdx, false);
+      return;
     }
-  }, [editor]);
 
-  // Debounced background proofreading when enabled
+    const lookbackWin = selectLookbackWindow(
+      blocks,
+      editor.state.selection.from,
+      settings.lookbackParagraphs,
+      settings.maxWindowChars
+    );
+    await runProofreadWindow(lookbackWin);
+  }, [editor, runEditPassAtBlock, runProofreadWindow]);
+
+  const handleToggleEditPass = useCallback(() => {
+    if (!editor) return;
+    if (editPassActiveRef.current) {
+      editPassActiveRef.current = false;
+      setEditPassActive(false);
+      setEditPassWindow(null);
+      if (editPassFollowTimerRef.current) {
+        window.clearTimeout(editPassFollowTimerRef.current);
+      }
+      return;
+    }
+
+    if (!proofreadEnabledRef.current) {
+      proofreadEnabledRef.current = true;
+      setProofreadEnabled(true);
+    }
+    editPassActiveRef.current = true;
+    setEditPassActive(true);
+    const blocks = extractTextBlocks(editor.state.doc);
+    const startIdx = Math.max(0, findBlockIndexAtPos(blocks, editor.state.selection.from));
+    runEditPassAtBlock(startIdx, false);
+  }, [editor, runEditPassAtBlock]);
+
+  const handleEditPassStartAtCursor = useCallback(() => {
+    if (!editor) return;
+    const blocks = extractTextBlocks(editor.state.doc);
+    const startIdx = Math.max(0, findBlockIndexAtPos(blocks, editor.state.selection.from));
+    runEditPassAtBlock(startIdx, false);
+  }, [editor, runEditPassAtBlock]);
+
+  const handleEditPassNextWindow = useCallback(() => {
+    if (!editor || !editPassWindowRef.current) return;
+    const cur = editPassWindowRef.current;
+    const nextStart = Math.min(cur.totalBlocks - 1, cur.endIndex + 1);
+    runEditPassAtBlock(nextStart, true);
+  }, [editor, runEditPassAtBlock]);
+
+  const handleEditPassPrevWindow = useCallback(() => {
+    if (!editor || !editPassWindowRef.current) return;
+    const cur = editPassWindowRef.current;
+    const prevStart = Math.max(0, cur.startIndex - aiSettingsRef.current.editPassAheadParagraphs);
+    runEditPassAtBlock(prevStart, true);
+  }, [editor, runEditPassAtBlock]);
+
+  // Debounced background proofreading when enabled (only scans rolling look-back / active window)
   useEffect(() => {
     if (proofreadTimerRef.current) {
       window.clearTimeout(proofreadTimerRef.current);
@@ -378,6 +538,8 @@ export default function App() {
       setSelectedIssueId(null);
       setProofreadStatus('idle');
       setProofreadError(null);
+      setEditPassActive(false);
+      setEditPassWindow(null);
       return;
     }
 
@@ -392,7 +554,18 @@ export default function App() {
         window.clearTimeout(proofreadTimerRef.current);
       }
     };
-  }, [plainText, proofreadEnabled, settingsOpen, aiSettings.provider, aiSettings.ollamaModel, aiSettings.cloudModel, aiSettings.autoCheckDelayMs, runProofread]);
+  }, [
+    plainText,
+    proofreadEnabled,
+    settingsOpen,
+    aiSettings.provider,
+    aiSettings.ollamaModel,
+    aiSettings.cloudModel,
+    aiSettings.autoCheckDelayMs,
+    aiSettings.lookbackParagraphs,
+    aiSettings.maxWindowChars,
+    runProofread,
+  ]);
 
   // Switch active document tab cleanly
   const handleSelectDoc = useCallback(
@@ -406,6 +579,8 @@ export default function App() {
       setIssues([]);
       setSelectedIssueId(null);
       setRewriteResult(null);
+      setEditPassActive(false);
+      setEditPassWindow(null);
       dismissedKeysRef.current.clear();
 
       editor.commands.setContent(target.contentHtml, { emitUpdate: true });
@@ -430,6 +605,8 @@ export default function App() {
       setIssues([]);
       setSelectedIssueId(null);
       setRewriteResult(null);
+      setEditPassActive(false);
+      setEditPassWindow(null);
       editor.commands.setContent(newDoc.contentHtml, { emitUpdate: true });
       editor.commands.focus('end');
       window.setTimeout(() => {
@@ -450,6 +627,8 @@ export default function App() {
         setIssues([]);
         setSelectedIssueId(null);
         setRewriteResult(null);
+        setEditPassActive(false);
+        setEditPassWindow(null);
         editor.commands.setContent(next.contentHtml, { emitUpdate: true });
         window.setTimeout(() => {
           isSwitchingDocRef.current = false;
@@ -485,6 +664,8 @@ export default function App() {
       setActiveDocId(imported.id);
       setIssues([]);
       setSelectedIssueId(null);
+      setEditPassActive(false);
+      setEditPassWindow(null);
       editor.commands.setContent(imported.contentHtml, { emitUpdate: true });
       window.setTimeout(() => {
         isSwitchingDocRef.current = false;
@@ -705,6 +886,9 @@ export default function App() {
       } else if (key === 'p' && e.shiftKey) {
         e.preventDefault();
         setProofreadEnabled((prev) => !prev);
+      } else if (key === 'e' && e.shiftKey) {
+        e.preventDefault();
+        handleToggleEditPass();
       } else if (key === 'r' && e.shiftKey) {
         e.preventDefault();
         setRewriteAllowed((prev) => !prev);
@@ -729,7 +913,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editor, settingsOpen]);
+  }, [editor, settingsOpen, handleToggleEditPass]);
 
   const outlineTree = useMemo(() => buildOutlineTree(flatHeadings), [flatHeadings]);
   const metrics = useMemo(() => computeMetrics(plainText), [plainText]);
@@ -743,6 +927,21 @@ export default function App() {
     [issues, selectedIssueId]
   );
   const selectedIssue = selectedIssueIndex >= 0 ? issues[selectedIssueIndex] : null;
+
+  const editPassWindowIssues = useMemo(() => {
+    if (!editPassActive || !editPassWindow) return [];
+    return issues.filter(
+      (item) => item.pmTo > editPassWindow.pmFrom && item.pmFrom < editPassWindow.pmTo
+    );
+  }, [editPassActive, editPassWindow, issues]);
+
+  const activeWindowLabel = useMemo(() => {
+    if (!proofreadEnabled) return null;
+    if (editPassActive && editPassWindow) {
+      return `Edit Pass ¶ ${editPassWindow.startIndex + 1}–${editPassWindow.endIndex + 1}/${editPassWindow.totalBlocks}`;
+    }
+    return `Last ${aiSettings.lookbackParagraphs} ¶`;
+  }, [proofreadEnabled, editPassActive, editPassWindow, aiSettings.lookbackParagraphs]);
 
   const activeModelName =
     aiSettings.provider === 'ollama' ? aiSettings.ollamaModel : aiSettings.cloudModel;
@@ -781,6 +980,7 @@ export default function App() {
           printLayout={printLayout}
           focusMode={focusMode}
           proofreadEnabled={proofreadEnabled}
+          editPassActive={editPassActive}
           rewriteAllowed={rewriteAllowed}
           findOpen={findOpen}
           onChangeTheme={setTheme}
@@ -788,6 +988,7 @@ export default function App() {
           onTogglePrintLayout={() => setPrintLayout((p) => !p)}
           onToggleFocusMode={() => setFocusMode((f) => !f)}
           onToggleProofread={() => setProofreadEnabled((p) => !p)}
+          onToggleEditPass={handleToggleEditPass}
           onToggleRewriteAllowed={() => {
             setRewriteAllowed((prev) => {
               const next = !prev;
@@ -818,6 +1019,35 @@ export default function App() {
             Exit Focus Mode (Ctrl+Shift+F)
           </button>
         </div>
+      )}
+
+      {/* Long Editing Pass Rolling Window Bar */}
+      {!focusMode && proofreadEnabled && editPassActive && (
+        <EditPassBar
+          activeWindow={editPassWindow}
+          windowIssueCount={editPassWindowIssues.length}
+          isChecking={proofreadStatus === 'checking'}
+          autoFollowCursor={editPassAutoFollow}
+          aheadParagraphs={aiSettings.editPassAheadParagraphs}
+          onStartAtCursor={handleEditPassStartAtCursor}
+          onPrevWindow={handleEditPassPrevWindow}
+          onNextWindow={handleEditPassNextWindow}
+          onToggleAutoFollow={() => setEditPassAutoFollow((prev) => !prev)}
+          onChangeAheadParagraphs={(count) => {
+            const nextSettings = { ...aiSettingsRef.current, editPassAheadParagraphs: count };
+            aiSettingsRef.current = nextSettings;
+            setAiSettings(nextSettings);
+            if (editPassWindowRef.current) {
+              runEditPassAtBlock(editPassWindowRef.current.startIndex, false);
+            }
+          }}
+          onOpenWindowIssue={() => {
+            if (editPassWindowIssues.length > 0) {
+              setSelectedIssueId(editPassWindowIssues[0].id);
+            }
+          }}
+          onClose={handleToggleEditPass}
+        />
       )}
 
       {/* Gated AI Rewrite Prompt Bar — only visible when user explicitly grants permission */}
@@ -1065,6 +1295,7 @@ export default function App() {
         issueCount={issues.length}
         provider={aiSettings.provider}
         activeModel={activeModelName}
+        windowLabel={activeWindowLabel}
         onRunProofreadNow={runProofread}
         onOpenFirstIssue={() => {
           if (issues.length > 0) {

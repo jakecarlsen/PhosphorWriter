@@ -3,7 +3,10 @@ import type {
   FlatHeading,
   OutlineNode,
   ProofreadIssue,
+  ProofreadWindowSelection,
+  ProseMirrorIssueRange,
   RawProofreadIssue,
+  TextBlockSpan,
 } from '../types/editor';
 
 export const ACTIONABLE_REWRITE_PRESET =
@@ -318,4 +321,156 @@ export function normalizeOllamaBaseUrl(rawUrl: string): string {
   const normalizedPath = parsed.pathname.replace(/\/+$/, '');
   return `${parsed.origin}${normalizedPath}`;
 }
+
+export function findBlockIndexAtPos(blocks: TextBlockSpan[], cursorPos: number): number {
+  if (blocks.length === 0) return -1;
+  let lastBefore = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (cursorPos >= block.nodePos && cursorPos <= block.nodeEnd) {
+      return i;
+    }
+    if (block.nodePos <= cursorPos) {
+      lastBefore = i;
+    } else {
+      break;
+    }
+  }
+  return lastBefore;
+}
+
+/**
+ * Normal writing mode: looks back only `lookbackParagraphs` blocks ending at the cursor's
+ * current paragraph (capped by `maxChars`) so novel-length documents stay fast and
+ * lightweight local models never overflow their context window.
+ */
+export function selectLookbackWindow(
+  blocks: TextBlockSpan[],
+  cursorPos: number,
+  lookbackParagraphs: number,
+  maxChars: number
+): ProofreadWindowSelection | null {
+  if (blocks.length === 0) return null;
+  const clampedCount = Math.max(1, Math.min(20, Math.floor(lookbackParagraphs) || 3));
+  const charBudget = Math.max(400, Math.floor(maxChars) || 3000);
+  const currentIdx = Math.max(0, findBlockIndexAtPos(blocks, cursorPos));
+
+  let startIdx = currentIdx;
+  let totalChars = blocks[currentIdx].text.length;
+
+  for (let i = currentIdx - 1; i >= Math.max(0, currentIdx - clampedCount + 1); i--) {
+    const candidateLen = blocks[i].text.length + 1;
+    if (totalChars + candidateLen > charBudget) {
+      break;
+    }
+    startIdx = i;
+    totalChars += candidateLen;
+  }
+
+  const slice = blocks.slice(startIdx, currentIdx + 1);
+  return {
+    mode: 'writing-lookback',
+    startIndex: startIdx,
+    endIndex: currentIdx,
+    totalBlocks: blocks.length,
+    pmFrom: slice[0].nodePos,
+    pmTo: slice[slice.length - 1].nodeEnd,
+    text: slice.map((b) => b.text).join('\n'),
+    blockRanges: slice.map((b) => ({ from: b.nodePos, to: b.nodeEnd })),
+  };
+}
+
+/**
+ * Long Editing Pass mode: anchors at `startIndex` (typically the paragraph where the user
+ * placed their cursor) and scans ONLY `aheadParagraphs` forward (capped by `maxChars`).
+ */
+export function selectEditPassWindow(
+  blocks: TextBlockSpan[],
+  startIndex: number,
+  aheadParagraphs: number,
+  maxChars: number
+): ProofreadWindowSelection | null {
+  if (blocks.length === 0) return null;
+  const clampedCount = Math.max(1, Math.min(20, Math.floor(aheadParagraphs) || 4));
+  const charBudget = Math.max(400, Math.floor(maxChars) || 3000);
+  const startIdx = Math.max(0, Math.min(blocks.length - 1, Math.floor(startIndex)));
+
+  let endIdx = startIdx;
+  let totalChars = blocks[startIdx].text.length;
+
+  for (let i = startIdx + 1; i <= Math.min(blocks.length - 1, startIdx + clampedCount - 1); i++) {
+    const candidateLen = blocks[i].text.length + 1;
+    if (totalChars + candidateLen > charBudget) {
+      break;
+    }
+    endIdx = i;
+    totalChars += candidateLen;
+  }
+
+  const slice = blocks.slice(startIdx, endIdx + 1);
+  return {
+    mode: 'edit-pass',
+    startIndex: startIdx,
+    endIndex: endIdx,
+    totalBlocks: blocks.length,
+    pmFrom: slice[0].nodePos,
+    pmTo: slice[slice.length - 1].nodeEnd,
+    text: slice.map((b) => b.text).join('\n'),
+    blockRanges: slice.map((b) => ({ from: b.nodePos, to: b.nodeEnd })),
+  };
+}
+
+/**
+ * Determines whether moving the cursor forward during Long Editing Pass should
+ * roll the look-ahead window forward. Returns the new startIndex, or null to keep
+ * the current window without unnecessary re-checks.
+ */
+export function computeEditPassNextStart(
+  currentStart: number,
+  currentEnd: number,
+  cursorBlockIndex: number,
+  totalBlocks: number
+): number | null {
+  if (totalBlocks <= 0 || cursorBlockIndex < 0) return null;
+  // Already at the end of the document and cursor is within or before the final window
+  if (currentEnd >= totalBlocks - 1 && cursorBlockIndex <= currentEnd) {
+    return null;
+  }
+  // User jumped ahead past the checked window -> re-anchor right at cursor
+  if (cursorBlockIndex > currentEnd) {
+    return Math.min(totalBlocks - 1, cursorBlockIndex);
+  }
+  // User moved into the last paragraph of a multi-paragraph window -> roll forward smoothly
+  if (currentEnd > currentStart && cursorBlockIndex === currentEnd && currentEnd < totalBlocks - 1) {
+    return currentEnd;
+  }
+  return null;
+}
+
+/**
+ * Replaces proofread issues inside [windowPmFrom, windowPmTo] with freshly scanned
+ * issues while preserving unfixed issues outside the window (capped for memory hygiene).
+ */
+export function mergeWindowIssues(
+  existingIssues: ProseMirrorIssueRange[],
+  newWindowIssues: ProseMirrorIssueRange[],
+  windowPmFrom: number,
+  windowPmTo: number,
+  maxTotalIssues = 80
+): ProseMirrorIssueRange[] {
+  const outside = existingIssues.filter(
+    (issue) => issue.pmTo <= windowPmFrom || issue.pmFrom >= windowPmTo
+  );
+  const combined = [...outside, ...newWindowIssues].sort((a, b) => a.pmFrom - b.pmFrom);
+  if (combined.length <= maxTotalIssues) {
+    return combined;
+  }
+  // Keep issues nearest to the active window center
+  const center = (windowPmFrom + windowPmTo) / 2;
+  return combined
+    .sort((a, b) => Math.abs((a.pmFrom + a.pmTo) / 2 - center) - Math.abs((b.pmFrom + b.pmTo) / 2 - center))
+    .slice(0, maxTotalIssues)
+    .sort((a, b) => a.pmFrom - b.pmFrom);
+}
+
 

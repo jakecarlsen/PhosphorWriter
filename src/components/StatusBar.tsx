@@ -11,6 +11,7 @@ interface StatusBarProps {
   issueCount: number;
   provider: AiProvider;
   activeModel: string;
+  windowLabel: string | null;
   onRunProofreadNow: () => void;
   onOpenFirstIssue: () => void;
 }
@@ -24,6 +25,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   issueCount,
   provider,
   activeModel,
+  windowLabel,
   onRunProofreadNow,
   onOpenFirstIssue,
 }) => {
@@ -48,7 +50,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         </span>
         <span aria-hidden="true" className="hidden sm:inline" style={{ color: 'var(--text-muted)' }}>·</span>
         <span className="hidden sm:inline">
-          {metrics.paragraphs} {metrics.paragraphs === 1 ? 'paragraph' : 'paragraphs'}
+          {metrics.paragraphs.toLocaleString()} {metrics.paragraphs === 1 ? 'paragraph' : 'paragraphs'}
         </span>
         <span aria-hidden="true" className="hidden md:inline" style={{ color: 'var(--text-muted)' }}>·</span>
         <span className="hidden md:inline">
@@ -58,7 +60,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <>
             <span aria-hidden="true" className="hidden lg:inline" style={{ color: 'var(--text-muted)' }}>·</span>
             <span
-              className="hidden lg:inline truncate max-w-[220px]"
+              className="hidden lg:inline truncate max-w-[200px]"
               style={{ color: 'var(--text-muted)', fontFamily: 'var(--font-ui)' }}
               title={`Current section: ${activeSectionTitle}`}
             >
@@ -70,9 +72,11 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
       {/* Right: Completely silent when Proofreading is OFF (true distraction-free mode) */}
       {proofreadEnabled && (
-        <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
+        <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
           {proofreadStatus === 'checking' && (
-            <span style={{ color: 'var(--text-muted)' }}>Checking spelling &amp; grammar...</span>
+            <span style={{ color: 'var(--text-muted)' }}>
+              {windowLabel ? `Checking ${windowLabel}...` : 'Checking spelling & grammar...'}
+            </span>
           )}
 
           {proofreadStatus === 'error' && proofreadError && (
@@ -100,6 +104,19 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             <span style={{ color: 'var(--text-muted)' }}>No spelling or grammar issues</span>
           )}
 
+          {windowLabel && proofreadStatus !== 'checking' && (
+            <>
+              <span aria-hidden="true" className="hidden md:inline" style={{ color: 'var(--text-muted)' }}>·</span>
+              <span
+                className="hidden md:inline font-mono text-[11px]"
+                style={{ color: 'var(--text-muted)' }}
+                title="Only this rolling paragraph slice is sent to the AI model"
+              >
+                {windowLabel}
+              </span>
+            </>
+          )}
+
           <span aria-hidden="true" className="hidden sm:inline" style={{ color: 'var(--text-muted)' }}>·</span>
           <span className="hidden sm:inline font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
             {provider === 'ollama' ? `Ollama (${activeModel})` : `Cloud (${activeModel})`}
@@ -110,7 +127,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             onClick={onRunProofreadNow}
             disabled={proofreadStatus === 'checking'}
             aria-label="Run spelling and grammar check now"
-            title="Check spelling & grammar now"
+            title="Check active window now"
             className="inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 focus-visible:outline-2"
             style={{ color: 'var(--text-secondary)', outlineColor: 'var(--accent)' }}
           >

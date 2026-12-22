@@ -272,6 +272,16 @@ body,
   background-color: var(--accent-soft);
 }
 
+/* Long Editing Pass Active Window Highlight (subtle left guide) */
+.pw-edit-pass-block {
+  border-left: 2px solid var(--accent);
+  padding-left: 0.75rem;
+  margin-left: -0.875rem;
+  background-color: var(--accent-soft);
+  border-radius: 0 3px 3px 0;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
 /* Paginated Print Layout Preview */
 .pw-print-sheet {
   width: 100%;
@@ -364,9 +374,13 @@ body,
 
   .pw-issue,
   .pw-issue-spelling,
-  .pw-issue-grammar {
+  .pw-issue-grammar,
+  .pw-edit-pass-block {
     text-decoration: none !important;
     background: transparent !important;
+    border-left: none !important;
+    padding-left: 0 !important;
+    margin-left: 0 !important;
   }
 }
 

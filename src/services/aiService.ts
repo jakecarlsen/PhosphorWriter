@@ -85,7 +85,8 @@ async function callOllamaChat(
   rawBaseUrl: string,
   model: string,
   messages: Array<{ role: 'system' | 'user'; content: string }>,
-  format?: 'json'
+  format?: 'json',
+  options?: { temperature?: number }
 ): Promise<string> {
   const baseUrl = normalizeOllamaBaseUrl(rawBaseUrl);
   const inTauri = isTauriRuntime();
@@ -116,7 +117,13 @@ async function callOllamaChat(
     const directResp = await fetch(`${baseUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, stream: false, ...(format ? { format } : {}) }),
+      body: JSON.stringify({
+        model,
+        messages,
+        stream: false,
+        ...(format ? { format } : {}),
+        ...(options ? { options } : {}),
+      }),
     });
     const { data, rawText } = await readJsonResponse<{
       message?: { content?: string };
@@ -225,7 +232,10 @@ export async function proofreadText(
   text: string,
   settings: AiSettings
 ): Promise<ProofreadResponse> {
-  if (!text.trim()) {
+  const charBudget = Math.max(400, settings.maxWindowChars || 3000);
+  const chunk = text.slice(0, charBudget);
+
+  if (!chunk.trim()) {
     return { issues: [], modelUsed: settings.provider === 'ollama' ? settings.ollamaModel : settings.cloudModel };
   }
 
@@ -238,7 +248,7 @@ export async function proofreadText(
     const response = await fetch('/api/ai/proofread', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, model: settings.cloudModel }),
+      body: JSON.stringify({ text: chunk, model: settings.cloudModel }),
     });
     const { data } = await readJsonResponse<{
       issues?: RawProofreadIssue[];
@@ -254,20 +264,21 @@ export async function proofreadText(
     };
   }
 
-  // Local Ollama proofreading
+  // Concise copyedit prompt tuned for fast lightweight local Gemma models (e2b / e4b / 4b / 12b)
   const systemPrompt =
-    'You are a strict copyeditor checking ONLY spelling and grammar errors. Never rewrite style. ' +
-    'Return ONLY valid JSON of the form {"issues":[{"original":"exact wrong substring","suggestion":"corrected substring","category":"spelling"|"grammar","explanation":"short reason","context":"4-8 surrounding words"}]}. ' +
-    'If there are no errors, return {"issues":[]}.';
+    'Strict copyeditor: flag ONLY clear spelling and grammar errors. Never rewrite style or voice. ' +
+    'Return ONLY valid JSON: {"issues":[{"original":"exact wrong substring","suggestion":"fix","category":"spelling"|"grammar","explanation":"brief reason","context":"4-8 surrounding words"}]}. ' +
+    'If none, return {"issues":[]}.';
 
   const content = await callOllamaChat(
     settings.ollamaBaseUrl,
     settings.ollamaModel,
     [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: `Check this text for spelling and grammar errors only:\n\n${text.slice(0, 14000)}` },
+      { role: 'user', content: `Proofread ONLY this excerpt:\n\n${chunk}` },
     ],
-    'json'
+    'json',
+    { temperature: 0.1 }
   );
 
   const parsed = extractJsonObject(content);

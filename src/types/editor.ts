@@ -65,6 +65,34 @@ export interface DocumentMetrics {
   readingTimeMinutes: number;
 }
 
+export interface TextBlockSpan {
+  /** 0-based index among non-empty text blocks */
+  index: number;
+  /** ProseMirror position before the block node */
+  nodePos: number;
+  /** ProseMirror position after the block node */
+  nodeEnd: number;
+  /** Plain text inside the block */
+  text: string;
+}
+
+export interface ProofreadWindowSelection {
+  mode: 'writing-lookback' | 'edit-pass';
+  /** Inclusive 0-based start block index */
+  startIndex: number;
+  /** Inclusive 0-based end block index */
+  endIndex: number;
+  /** Total non-empty blocks in the document */
+  totalBlocks: number;
+  /** ProseMirror document positions spanning the selected blocks */
+  pmFrom: number;
+  pmTo: number;
+  /** Text slice to send to the AI */
+  text: string;
+  /** Individual block node spans for visual Edit Pass highlighting */
+  blockRanges: Array<{ from: number; to: number }>;
+}
+
 export interface AiSettings {
   provider: AiProvider;
   ollamaBaseUrl: string;
@@ -72,4 +100,10 @@ export interface AiSettings {
   cloudModel: string;
   autoCheckDelayMs: number;
   crtScanlines: boolean;
+  /** Number of paragraphs behind/including cursor checked while writing */
+  lookbackParagraphs: number;
+  /** Number of paragraphs ahead checked per chunk in Long Edit Pass mode */
+  editPassAheadParagraphs: number;
+  /** Character cap per AI proofread chunk (protects small/fast short-context models) */
+  maxWindowChars: number;
 }
