@@ -1,8 +1,8 @@
-export type ThemeMode = 'amber' | 'cyberpunk' | 'light';
+export type ThemeMode = 'amber' | 'amber84' | 'cyberpunk' | 'light';
 
 export type AiProvider = 'cloud' | 'ollama';
 
-export type EditorFontChoice = 'mono' | 'sans' | 'serif';
+export type EditorFontChoice = 'mono' | 'crt' | 'sans' | 'serif';
 
 export type SpecialIndentType = 'none' | 'first-line' | 'hanging';
 
@@ -126,6 +126,12 @@ export interface AiSettings {
   cloudModel: string;
   autoCheckDelayMs: number;
   crtScanlines: boolean;
+  /** Dual-layer P3 amber phosphor halation bloom in CRT 84 mode */
+  crtBloom: boolean;
+  /** Smoked-glass CRT bezel vignette in CRT 84 mode */
+  crtVignette: boolean;
+  /** Subtle synthesized 1980s terminal keyswitch clicks while typing (off by default) */
+  crtKeyclicks: boolean;
   /** Number of paragraphs behind/including cursor checked while writing */
   lookbackParagraphs: number;
   /** Number of paragraphs ahead checked per chunk in Long Edit Pass mode */

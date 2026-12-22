@@ -28,6 +28,47 @@
   --phosphor-glow: 0 0 1px rgba(255, 184, 48, 0.35);
 }
 
+/* Authentic 1984 P3 Amber Phosphor CRT Monitor Theme (IBM 3270 / Wyse WY-50 / Zenith ZVM-122) */
+[data-theme="amber84"] {
+  color-scheme: dark;
+  --bg-canvas: #050300;
+  --bg-surface: #0a0600;
+  --bg-sheet: #070400;
+  --bg-elevated: #120b00;
+  --bg-hover: #1d1200;
+  --bg-active: #291900;
+  --border-subtle: #472c00;
+  --border-strong: #8a5600;
+  --text-primary: #ffb000;
+  --text-secondary: #e29914;
+  --text-muted: #b87a08;
+  --accent: #ffd24c;
+  --accent-soft: rgba(255, 176, 0, 0.18);
+  --accent-fg: #070400;
+  --accent-secondary: #ff8000;
+  --spell-underline: #ff5a1f;
+  --grammar-underline: #ffe074;
+  --danger: #ff6e30;
+  --success: #ffd24c;
+  --font-ui: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sheet-shadow:
+    0 0 0 1px rgba(255, 176, 0, 0.34),
+    0 0 28px rgba(255, 152, 0, 0.09),
+    inset 0 0 42px rgba(0, 0, 0, 0.72);
+  --phosphor-glow:
+    0 0 1px rgba(255, 206, 74, 0.72),
+    0 0 6px rgba(255, 154, 0, 0.34);
+  --phosphor-heading-glow:
+    0 0 2px rgba(255, 214, 92, 0.84),
+    0 0 11px rgba(255, 146, 0, 0.42);
+}
+
+[data-theme="amber84"][data-crt-bloom="false"] {
+  --phosphor-glow: none;
+  --phosphor-heading-glow: none;
+}
+
 [data-theme="cyberpunk"] {
   color-scheme: dark;
   --bg-canvas: #07090f;
@@ -109,6 +150,159 @@ body,
   text-shadow: var(--phosphor-glow);
 }
 
+/* 1980s CRT 84 Authentic Phosphor Hardware Styling */
+[data-theme="amber84"] .pw-crt-text {
+  text-shadow: var(--phosphor-glow);
+}
+
+[data-theme="amber84"] .pw-editor-content {
+  caret-color: #ffd24c;
+  letter-spacing: 0.015em;
+}
+
+[data-theme="amber84"] .pw-editor-content h1,
+[data-theme="amber84"] .pw-editor-content h2,
+[data-theme="amber84"] .pw-editor-content h3 {
+  text-shadow: var(--phosphor-heading-glow);
+}
+
+[data-theme="amber84"] .pw-editor-content h2 {
+  border-bottom-style: dashed;
+  border-bottom-color: var(--border-strong);
+}
+
+[data-theme="amber84"] .pw-editor-content hr {
+  border-top-style: double;
+  border-top-width: 3px;
+  border-top-color: var(--border-strong);
+}
+
+[data-theme="amber84"] .pw-editor-content blockquote {
+  border-radius: 0px;
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background-color: rgba(255, 176, 0, 0.04);
+}
+
+[data-theme="amber84"] .pw-editor-content code {
+  border-radius: 0px;
+  border-color: var(--border-strong);
+}
+
+/* Crisp 0px 1984 hardware terminal geometry & reverse-video text selection */
+[data-theme="amber84"] ::selection {
+  background-color: #ffb000;
+  color: #050300;
+  text-shadow: none;
+}
+
+[data-theme="amber84"] button,
+[data-theme="amber84"] select,
+[data-theme="amber84"] input,
+[data-theme="amber84"] kbd,
+[data-theme="amber84"] [role="dialog"],
+[data-theme="amber84"] [role="group"],
+[data-theme="amber84"] .pw-print-sheet {
+  border-radius: 0px !important;
+}
+
+[data-theme="amber84"] header,
+[data-theme="amber84"] [role="toolbar"],
+[data-theme="amber84"] aside,
+[data-theme="amber84"] footer {
+  border-color: var(--border-subtle);
+}
+
+[data-theme="amber84"] footer[aria-label="Document metrics"] {
+  border-top-width: 1px;
+  border-top-color: var(--border-strong);
+  background-color: #100900 !important;
+  color: #e69d18 !important;
+  text-shadow: var(--phosphor-glow);
+  letter-spacing: 0.02em;
+}
+
+/* Non-interactive CRT glass tube overlay (scanlines + smoked-glass vignette) */
+.pw-crt-glass-overlay {
+  display: none;
+}
+
+[data-theme="amber84"] .pw-crt-glass-overlay {
+  display: block;
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 60;
+}
+
+[data-theme="amber84"][data-scanlines="true"] .pw-crt-glass-overlay::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.26) 0px,
+    rgba(0, 0, 0, 0.26) 1px,
+    rgba(255, 176, 0, 0.026) 1px,
+    rgba(255, 176, 0, 0.026) 3px
+  );
+  opacity: 0.68;
+}
+
+[data-theme="amber84"][data-crt-vignette="true"] .pw-crt-glass-overlay::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      ellipse at 50% 48%,
+      rgba(255, 176, 0, 0.025) 0%,
+      rgba(0, 0, 0, 0) 64%,
+      rgba(0, 0, 0, 0.28) 88%,
+      rgba(0, 0, 0, 0.48) 100%
+    ),
+    linear-gradient(
+      to bottom,
+      rgba(255, 200, 90, 0.03) 0%,
+      transparent 9%,
+      transparent 93%,
+      rgba(0, 0, 0, 0.16) 100%
+    );
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 176, 0, 0.18),
+    inset 0 0 28px rgba(0, 0, 0, 0.42);
+}
+
+/* Subtle phosphor canvas warm-up flash when powering into CRT 84 */
+@keyframes pw-crt-warmup {
+  0% {
+    opacity: 0.35;
+    filter: brightness(1.45) contrast(1.25);
+  }
+  45% {
+    opacity: 0.94;
+    filter: brightness(1.12) contrast(1.06);
+  }
+  100% {
+    opacity: 1;
+    filter: brightness(1) contrast(1);
+  }
+}
+
+.pw-crt-warmup-active {
+  animation: pw-crt-warmup 360ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Recessed smoked-glass tube frame around the writing pane in CRT 84 */
+[data-theme="amber84"] .pw-fluid-sheet {
+  border: 1px solid rgba(138, 86, 0, 0.42);
+  background-color: var(--bg-sheet);
+  padding: 2rem 2.5rem;
+  box-shadow:
+    0 0 24px rgba(255, 145, 0, 0.07),
+    inset 0 0 40px rgba(0, 0, 0, 0.58);
+}
+
 /* Rich Editor Typography */
 .pw-editor-content {
   outline: none;
@@ -123,6 +317,31 @@ body,
   font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 14.5px;
   line-height: 1.78;
+}
+
+.pw-font-crt .pw-editor-content {
+  font-family: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 20.5px;
+  line-height: 1.56;
+  letter-spacing: 0.03em;
+}
+
+.pw-font-crt .pw-editor-content h1 {
+  font-family: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 2.35rem;
+  letter-spacing: 0.03em;
+}
+
+.pw-font-crt .pw-editor-content h2 {
+  font-family: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 1.75rem;
+  letter-spacing: 0.025em;
+}
+
+.pw-font-crt .pw-editor-content h3 {
+  font-family: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 1.45rem;
+  letter-spacing: 0.02em;
 }
 
 .pw-font-sans .pw-editor-content {
@@ -334,7 +553,8 @@ body,
     overflow: visible !important;
   }
 
-  .no-print {
+  .no-print,
+  .pw-crt-glass-overlay {
     display: none !important;
   }
 

@@ -721,9 +721,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {/* Display & Proofread Cadence */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+              <div className="space-y-3 pt-1">
                 <label className="block space-y-1">
-                  <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  <span className="block font-medium" style={{ color: 'var(--text-secondary)' }}>
                     Background Check Pause Delay
                   </span>
                   <select
@@ -734,7 +734,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         autoCheckDelayMs: Number(e.target.value),
                       })
                     }
-                    className="w-full h-9 px-3 rounded border text-xs"
+                    className="w-full sm:w-80 h-9 px-3 rounded border text-xs"
                     style={{
                       backgroundColor: 'var(--bg-sheet)',
                       borderColor: 'var(--border-strong)',
@@ -748,31 +748,83 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </select>
                 </label>
 
-                <div className="flex items-center justify-between p-3 rounded border" style={{ backgroundColor: 'var(--bg-sheet)', borderColor: 'var(--border-subtle)' }}>
+                <div
+                  className="p-4 rounded border space-y-3"
+                  style={{ backgroundColor: 'var(--bg-sheet)', borderColor: 'var(--border-subtle)' }}
+                >
                   <div>
-                    <p className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                      Amber CRT Scanlines
+                    <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Amber &amp; CRT 84 Display Comfort
                     </p>
-                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      Subtle phosphor monitor lines in Amber mode
+                    <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      Tune authentic 1980s P3 phosphor CRT effects for long novel-writing sessions.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.crtScanlines}
-                    onClick={() =>
-                      onUpdateSettings({ ...settings, crtScanlines: !settings.crtScanlines })
-                    }
-                    className="px-3 py-1 rounded text-xs font-medium border cursor-pointer"
-                    style={{
-                      backgroundColor: settings.crtScanlines ? 'var(--accent)' : 'transparent',
-                      color: settings.crtScanlines ? 'var(--accent-fg)' : 'var(--text-secondary)',
-                      borderColor: settings.crtScanlines ? 'var(--accent)' : 'var(--border-strong)',
-                    }}
-                  >
-                    {settings.crtScanlines ? 'On' : 'Off'}
-                  </button>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {(
+                      [
+                        {
+                          key: 'crtScanlines',
+                          label: 'CRT Scanlines',
+                          description: 'Fine horizontal phosphor raster lines',
+                        },
+                        {
+                          key: 'crtBloom',
+                          label: 'Phosphor Glow',
+                          description: 'Warm P3 amber halation around text',
+                        },
+                        {
+                          key: 'crtVignette',
+                          label: 'Glass Vignette',
+                          description: 'Smoked-glass CRT tube corner shading',
+                        },
+                        {
+                          key: 'crtKeyclicks',
+                          label: 'Terminal Keyclicks',
+                          description: 'Soft synthesized 1980s keyswitch clicks',
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const enabled = Boolean(settings[opt.key]);
+                      return (
+                        <div
+                          key={opt.key}
+                          className="flex items-center justify-between gap-2.5 p-2.5 rounded border"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                              {opt.label}
+                            </p>
+                            <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              {opt.description}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label={opt.label}
+                            aria-checked={enabled}
+                            onClick={() =>
+                              onUpdateSettings({ ...settings, [opt.key]: !enabled })
+                            }
+                            className="px-2.5 py-1 rounded text-xs font-medium border cursor-pointer shrink-0"
+                            style={{
+                              backgroundColor: enabled ? 'var(--accent)' : 'transparent',
+                              color: enabled ? 'var(--accent-fg)' : 'var(--text-secondary)',
+                              borderColor: enabled ? 'var(--accent)' : 'var(--border-strong)',
+                            }}
+                          >
+                            {enabled ? 'On' : 'Off'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </>

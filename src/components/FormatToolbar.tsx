@@ -75,7 +75,7 @@ const ToolbarBtn: React.FC<ToolbarBtnProps> = ({
     aria-label={label}
     aria-pressed={active}
     title={title || label}
-    className="inline-flex items-center justify-center w-7 h-7 rounded transition-colors shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed focus-visible:outline-2"
+    className="inline-flex items-center justify-center w-6 h-7 rounded transition-colors shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed focus-visible:outline-2"
     style={{
       backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
       color: active ? 'var(--accent)' : 'var(--text-secondary)',
@@ -199,6 +199,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           }}
         >
           <option value="mono">Mono</option>
+          <option value="crt">CRT 84</option>
           <option value="sans">Sans</option>
           <option value="serif">Serif</option>
         </select>
@@ -352,7 +353,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           }}
         >
           <SpellCheck className="w-3.5 h-3.5" />
-          <span>Proofread {proofreadEnabled ? 'On' : 'Off'}</span>
+          <span>Proofread</span>
         </button>
 
         {/* Long Document Rolling Edit Pass Toggle */}
@@ -389,7 +390,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           }}
         >
           <Wand2 className="w-3.5 h-3.5" />
-          <span>Allow AI Rewrite</span>
+          <span>AI Rewrite</span>
         </button>
 
         <Divider />
@@ -412,7 +413,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           {focusMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
         </ToolbarBtn>
 
-        {/* 3-Way Aesthetic Switcher: 1980s Amber CRT | Cyberpunk Dark | Light */}
+        {/* 4-Way Aesthetic Switcher: Amber | CRT 84 (1980s P3 Phosphor) | Cyber | Light */}
         <div
           role="group"
           aria-label="Visual theme"
@@ -424,9 +425,10 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         >
           {(
             [
-              { id: 'amber', label: 'Amber' },
-              { id: 'cyberpunk', label: 'Cyber' },
-              { id: 'light', label: 'Light' },
+              { id: 'amber', label: 'Amber', title: 'Modern Amber writing theme' },
+              { id: 'amber84', label: 'CRT 84', title: 'Authentic 1980s P3 Amber Phosphor CRT monitor theme' },
+              { id: 'cyberpunk', label: 'Cyber', title: 'Cyberpunk dark theme' },
+              { id: 'light', label: 'Light', title: 'Clean daylight theme' },
             ] as const
           ).map((item) => {
             const active = theme === item.id;
@@ -435,8 +437,9 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
                 key={item.id}
                 type="button"
                 aria-pressed={active}
+                title={item.title}
                 onClick={() => onChangeTheme(item.id)}
-                className="px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+                className="px-1.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
                 style={{
                   backgroundColor: active ? 'var(--accent)' : 'transparent',
                   color: active ? 'var(--accent-fg)' : 'var(--text-secondary)',

@@ -81,6 +81,7 @@ import { IssuePopover } from './components/IssuePopover';
 import { SettingsModal } from './components/SettingsModal';
 import { ExportSaveModal } from './components/ExportSaveModal';
 import { IndentationModal, type IndentApplyScope } from './components/IndentationModal';
+import { getKeyclickKind, playTerminalKeyclick } from './utils/retroAudio';
 
 const STORAGE_DOCS_KEY = 'phosphorwrite_docs_v1';
 const STORAGE_PREFS_KEY = 'phosphorwrite_prefs_v1';
@@ -94,6 +95,9 @@ const DEFAULT_AI_SETTINGS: AiSettings = {
   cloudModel: 'gemini-helium',
   autoCheckDelayMs: 2500,
   crtScanlines: true,
+  crtBloom: true,
+  crtVignette: true,
+  crtKeyclicks: false,
   lookbackParagraphs: 3,
   editPassAheadParagraphs: 4,
   maxWindowChars: 3000,
@@ -260,14 +264,35 @@ export default function App() {
   const idbHydratedRef = useRef<boolean>(false);
   const linkedFileHandlesRef = useRef<Map<string, FileSystemFileHandleLike>>(new Map());
 
-  // Apply visual theme attributes on <html>
+  const [crtWarmupPulse, setCrtWarmupPulse] = useState<boolean>(false);
+  const themeRef = useRef<ThemeMode>(theme);
+  themeRef.current = theme;
+  const prevThemeRef = useRef<ThemeMode>(theme);
+
+  // Apply visual theme and CRT comfort attributes on <html>
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     document.documentElement.setAttribute(
       'data-scanlines',
       aiSettings.crtScanlines ? 'true' : 'false'
     );
-  }, [theme, aiSettings.crtScanlines]);
+    document.documentElement.setAttribute(
+      'data-crt-bloom',
+      aiSettings.crtBloom ? 'true' : 'false'
+    );
+    document.documentElement.setAttribute(
+      'data-crt-vignette',
+      aiSettings.crtVignette ? 'true' : 'false'
+    );
+
+    if (theme === 'amber84' && prevThemeRef.current !== 'amber84') {
+      setCrtWarmupPulse(true);
+      const t = window.setTimeout(() => setCrtWarmupPulse(false), 400);
+      prevThemeRef.current = theme;
+      return () => window.clearTimeout(t);
+    }
+    prevThemeRef.current = theme;
+  }, [theme, aiSettings.crtScanlines, aiSettings.crtBloom, aiSettings.crtVignette]);
 
   // Persist documents continuously to IndexedDB (300+ page safe) and best-effort localStorage
   useEffect(() => {
@@ -336,6 +361,22 @@ export default function App() {
         class: 'pw-editor-content',
         spellcheck: 'false',
         'aria-label': 'Document editor',
+      },
+      handleKeyDown: (_view, event) => {
+        if (
+          aiSettingsRef.current.crtKeyclicks &&
+          (themeRef.current === 'amber84' || themeRef.current === 'amber')
+        ) {
+          const kind = getKeyclickKind(event.key, {
+            ctrlKey: event.ctrlKey,
+            metaKey: event.metaKey,
+            altKey: event.altKey,
+          });
+          if (kind) {
+            playTerminalKeyclick(kind);
+          }
+        }
+        return false;
       },
     },
     onUpdate({ editor: ed }) {
@@ -1531,9 +1572,11 @@ export default function App() {
 
   return (
     <div
-      className={`h-screen w-full flex flex-col overflow-hidden pw-crt-surface pw-font-${fontChoice}`}
+      className={`h-screen w-full flex flex-col overflow-hidden pw-crt-surface pw-font-${fontChoice}${crtWarmupPulse ? ' pw-crt-warmup-active' : ''}`}
       style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
     >
+      {/* Non-interactive 1984 P3 Amber CRT glass overlay (active only in CRT 84 theme) */}
+      <div className="pw-crt-glass-overlay" aria-hidden="true" />
       {/* Hidden fallback file input for browsers without native disk handles (e.g. Safari) */}
       <input
         ref={fallbackFileInputRef}
