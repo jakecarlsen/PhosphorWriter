@@ -17,11 +17,19 @@ export interface ParagraphIndentConfig {
   specialIndent: number;
 }
 
+export type EditableFileFormat = 'docx' | 'odt' | 'md';
+
 export interface WriterDocument {
   id: string;
   title: string;
   contentHtml: string;
   updatedAt: number;
+  /** Native desktop disk path (macOS/Linux Tauri) for direct Cmd+S overwrite */
+  sourceFilePath?: string;
+  /** Display filename of the linked source file (e.g. "MyNovel.docx") */
+  sourceFileName?: string;
+  /** Editable format of the linked source file */
+  sourceFormat?: EditableFileFormat;
 }
 
 export interface FlatHeading {

@@ -40,9 +40,22 @@ import {
   type ExportFormat,
 } from './utils/documentExport';
 import {
+  deleteFileHandleFromIndexedDb,
   loadDocumentsFromIndexedDb,
+  loadFileHandleFromIndexedDb,
   saveDocumentsToIndexedDb,
+  saveFileHandleToIndexedDb,
 } from './utils/novelStorage';
+import {
+  getDisplayFileName,
+  inferEditableFormatFromName,
+  isEditableExportFormat,
+  openDocumentFromDisk,
+  saveDocumentAsToDisk,
+  writeBytesToSourceDiskFile,
+  type FileSystemFileHandleLike,
+  type LinkedSourceTarget,
+} from './utils/nativeFileBridge';
 import {
   areIssueListsEqual,
   extractTextBlocks,
@@ -61,33 +74,13 @@ import { isTauriRuntime, proofreadText, rewriteText } from './services/aiService
 import { TopBar } from './components/TopBar';
 import { FormatToolbar } from './components/FormatToolbar';
 import { OutlineSidebar } from './components/OutlineSidebar';
-import { StatusBar } from './components/StatusBar';
+import { StatusBar, type SaveFeedbackNotice } from './components/StatusBar';
 import { RewritePromptBar, SideBySideRevisionPane } from './components/RewriteStudio';
 import { EditPassBar } from './components/EditPassBar';
 import { IssuePopover } from './components/IssuePopover';
 import { SettingsModal } from './components/SettingsModal';
 import { ExportSaveModal } from './components/ExportSaveModal';
 import { IndentationModal, type IndentApplyScope } from './components/IndentationModal';
-
-interface FileSystemWritableLike {
-  write: (data: Blob) => Promise<void>;
-  close: () => Promise<void>;
-}
-
-interface FileSystemFileHandleLike {
-  name: string;
-  createWritable: () => Promise<FileSystemWritableLike>;
-}
-
-interface SavePickerWindow extends Window {
-  showSaveFilePicker?: (options: {
-    suggestedName: string;
-    types: Array<{
-      description: string;
-      accept: Record<string, string[]>;
-    }>;
-  }) => Promise<FileSystemFileHandleLike>;
-}
 
 const STORAGE_DOCS_KEY = 'phosphorwrite_docs_v1';
 const STORAGE_PREFS_KEY = 'phosphorwrite_prefs_v1';
@@ -194,8 +187,9 @@ export default function App() {
 
   // Save & Multi-Format Export state
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [saveFeedback, setSaveFeedback] = useState<SaveFeedbackNotice | null>(null);
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
-  const [linkedFileNames, setLinkedFileNames] = useState<Record<string, string>>({});
+  const [webHandleLinkedDocIds, setWebHandleLinkedDocIds] = useState<Record<string, boolean>>({});
 
   // Live outline, metrics, and windowed proofread state
   const [flatHeadings, setFlatHeadings] = useState<FlatHeading[]>([]);
@@ -258,13 +252,13 @@ export default function App() {
   const proofreadTimerRef = useRef<number | null>(null);
   const editPassFollowTimerRef = useRef<number | null>(null);
   const saveIndicatorTimerRef = useRef<number | null>(null);
+  const saveFeedbackTimerRef = useRef<number | null>(null);
+  const fallbackFileInputRef = useRef<HTMLInputElement | null>(null);
   const proofreadReqIdRef = useRef<number>(0);
   const isSwitchingDocRef = useRef<boolean>(false);
   const isApplyingIssueRef = useRef<boolean>(false);
   const idbHydratedRef = useRef<boolean>(false);
-  const linkedFileHandlesRef = useRef<
-    Map<string, { handle: FileSystemFileHandleLike; format: ExportFormat; name: string }>
-  >(new Map());
+  const linkedFileHandlesRef = useRef<Map<string, FileSystemFileHandleLike>>(new Map());
 
   // Apply visual theme attributes on <html>
   useEffect(() => {
@@ -514,6 +508,20 @@ export default function App() {
           isSwitchingDocRef.current = false;
         }, 0);
       }
+
+      // Restore any persisted browser FileSystemFileHandles for direct Cmd+S saving
+      const allDocs = storedLatest > currentLatest ? storedDocs : currentDocs;
+      void Promise.all(
+        allDocs
+          .filter((d) => !d.sourceFilePath && d.sourceFormat)
+          .map(async (d) => {
+            const handle = await loadFileHandleFromIndexedDb<FileSystemFileHandleLike>(d.id);
+            if (!cancelled && handle && typeof handle.createWritable === 'function') {
+              linkedFileHandlesRef.current.set(d.id, handle);
+              setWebHandleLinkedDocIds((prev) => (prev[d.id] ? prev : { ...prev, [d.id]: true }));
+            }
+          })
+      );
     });
     return () => {
       cancelled = true;
@@ -788,6 +796,14 @@ export default function App() {
   const handleCloseDoc = useCallback(
     (docId: string) => {
       if (documents.length <= 1) return;
+      linkedFileHandlesRef.current.delete(docId);
+      void deleteFileHandleFromIndexedDb(docId);
+      setWebHandleLinkedDocIds((prev) => {
+        if (!prev[docId]) return prev;
+        const next = { ...prev };
+        delete next[docId];
+        return next;
+      });
       const remaining = documents.filter((d) => d.id !== docId);
       setDocuments(remaining);
       if (docId === activeDocId && editor) {
@@ -816,45 +832,121 @@ export default function App() {
     );
   };
 
-  // Import (.docx, .odt, .md, .txt, .html), Save (Ctrl/Cmd+S), and Save As / Export
-  const handleImportFile = async (file: File) => {
-    const lowerName = file.name.toLowerCase();
-    let contentHtml = '<p></p>';
-    try {
-      if (lowerName.endsWith('.docx')) {
-        const buffer = await file.arrayBuffer();
-        contentHtml = await parseDocxBytesToHtml(buffer);
-      } else if (lowerName.endsWith('.odt')) {
-        const buffer = await file.arrayBuffer();
-        contentHtml = await parseOdtBytesToHtml(buffer);
-      } else {
-        const text = await file.text();
-        const isHtml = /\.html?$/i.test(file.name);
-        contentHtml = isHtml ? sanitizeHtmlForEditor(text) : markdownToHtml(text);
+  const showSaveFeedback = useCallback(
+    (text: string, tone: SaveFeedbackNotice['tone'], durationMs = 4000) => {
+      setSaveFeedback({ text, tone });
+      if (saveFeedbackTimerRef.current) {
+        window.clearTimeout(saveFeedbackTimerRef.current);
       }
-    } catch {
+      saveFeedbackTimerRef.current = window.setTimeout(() => {
+        setSaveFeedback(null);
+      }, durationMs);
+    },
+    []
+  );
+
+  const parseDocumentBytesToHtml = async (
+    filename: string,
+    bytes: Uint8Array
+  ): Promise<string> => {
+    const lowerName = filename.toLowerCase();
+    if (lowerName.endsWith('.docx')) {
+      return parseDocxBytesToHtml(bytes);
+    }
+    if (lowerName.endsWith('.odt')) {
+      return parseOdtBytesToHtml(bytes);
+    }
+    const text = new TextDecoder().decode(bytes);
+    const isHtml = /\.html?$/i.test(filename);
+    return isHtml ? sanitizeHtmlForEditor(text) : markdownToHtml(text);
+  };
+
+  const mountOpenedDocument = useCallback(
+    (
+      name: string,
+      contentHtml: string,
+      sourceMeta: {
+        path?: string;
+        handle?: FileSystemFileHandleLike;
+        format: WriterDocument['sourceFormat'];
+      }
+    ) => {
+      const title = name.replace(/\.[^.]+$/, '') || 'Imported Document';
+      const docId = `doc-${Date.now()}`;
+      const imported: WriterDocument = {
+        id: docId,
+        title,
+        contentHtml: contentHtml || '<p></p>',
+        updatedAt: Date.now(),
+        sourceFilePath: sourceMeta.path,
+        sourceFileName: name,
+        sourceFormat: sourceMeta.format,
+      };
+
+      if (sourceMeta.handle) {
+        linkedFileHandlesRef.current.set(docId, sourceMeta.handle);
+        setWebHandleLinkedDocIds((prev) => ({ ...prev, [docId]: true }));
+        void saveFileHandleToIndexedDb(docId, sourceMeta.handle);
+      }
+
+      setDocuments((prev) => [...prev, imported]);
+      if (editor) {
+        isSwitchingDocRef.current = true;
+        setActiveDocId(docId);
+        setIssues([]);
+        setSelectedIssueId(null);
+        setEditPassActive(false);
+        setEditPassWindow(null);
+        editor.commands.setContent(imported.contentHtml, { emitUpdate: true });
+        window.setTimeout(() => {
+          isSwitchingDocRef.current = false;
+        }, 0);
+      }
+
+      if ((sourceMeta.path || sourceMeta.handle) && sourceMeta.format) {
+        showSaveFeedback(`Opened ${name} · Save updates source file`, 'disk', 4500);
+      } else {
+        showSaveFeedback(
+          `Opened copy of ${name} · Use Save As to write back to disk`,
+          'app',
+          4500
+        );
+      }
+    },
+    [editor, showSaveFeedback]
+  );
+
+  // Open (.docx, .odt, .md, .txt, .html) preserving a direct write target whenever supported
+  const handleOpenDocument = useCallback(async () => {
+    const opened = await openDocumentFromDisk();
+    if (opened.kind === 'cancelled') return;
+    if (opened.kind === 'fallback-input') {
+      fallbackFileInputRef.current?.click();
       return;
     }
+    try {
+      const contentHtml = await parseDocumentBytesToHtml(opened.name, opened.bytes);
+      mountOpenedDocument(opened.name, contentHtml, {
+        path: opened.kind === 'tauri' ? opened.path : undefined,
+        handle: opened.kind === 'web-handle' ? opened.handle : undefined,
+        format: opened.format ?? undefined,
+      });
+    } catch {
+      showSaveFeedback(`Could not read ${opened.name}`, 'warning', 4500);
+    }
+  }, [mountOpenedDocument, showSaveFeedback]);
 
-    const title = file.name.replace(/\.[^.]+$/, '') || 'Imported Document';
-    const imported: WriterDocument = {
-      id: `doc-${Date.now()}`,
-      title,
-      contentHtml: contentHtml || '<p></p>',
-      updatedAt: Date.now(),
-    };
-    setDocuments((prev) => [...prev, imported]);
-    if (editor) {
-      isSwitchingDocRef.current = true;
-      setActiveDocId(imported.id);
-      setIssues([]);
-      setSelectedIssueId(null);
-      setEditPassActive(false);
-      setEditPassWindow(null);
-      editor.commands.setContent(imported.contentHtml, { emitUpdate: true });
-      window.setTimeout(() => {
-        isSwitchingDocRef.current = false;
-      }, 0);
+  // Fallback <input type="file"> importer for browsers without native disk handles (e.g. Safari)
+  const handleFallbackImportFile = async (file: File) => {
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      const contentHtml = await parseDocumentBytesToHtml(file.name, bytes);
+      mountOpenedDocument(file.name, contentHtml, {
+        format: inferEditableFormatFromName(file.name) ?? undefined,
+      });
+    } catch {
+      showSaveFeedback(`Could not read ${file.name}`, 'warning', 4500);
     }
   };
 
@@ -880,85 +972,148 @@ export default function App() {
   };
 
   const handleSaveDocument = useCallback(async () => {
-    const currentDocs = documentsRef.current;
-    const doc = currentDocs.find((d) => d.id === activeDocIdRef.current) ?? currentDocs[0];
+    const activeId = activeDocIdRef.current;
+    const liveHtml = editor && !editor.isDestroyed ? editor.getHTML() : null;
+    const now = Date.now();
+    const updatedDocs = documentsRef.current.map((d) =>
+      d.id === activeId && liveHtml !== null ? { ...d, contentHtml: liveHtml, updatedAt: now } : d
+    );
+    const doc = updatedDocs.find((d) => d.id === activeId) ?? updatedDocs[0];
     if (!doc) return;
 
+    if (liveHtml !== null) {
+      documentsRef.current = updatedDocs;
+      setDocuments(updatedDocs);
+    }
+
     setSaveStatus('saving');
-    await saveDocumentsToIndexedDb(currentDocs);
+    await saveDocumentsToIndexedDb(updatedDocs);
     try {
-      localStorage.setItem(STORAGE_DOCS_KEY, JSON.stringify(currentDocs));
+      localStorage.setItem(STORAGE_DOCS_KEY, JSON.stringify(updatedDocs));
     } catch {
       // IndexedDB holds large manuscripts
     }
 
-    // If user previously linked a file on disk via Save As, overwrite it seamlessly
-    const linked = linkedFileHandlesRef.current.get(doc.id);
-    if (linked) {
-      try {
-        const payload = await buildExportPayload(linked.format, doc.title, doc.contentHtml);
-        const writable = await linked.handle.createWritable();
-        await writable.write(payload.blob);
-        await writable.close();
-      } catch {
-        // Handle may have been revoked; clear link silently while keeping IndexedDB save
-        linkedFileHandlesRef.current.delete(doc.id);
-        setLinkedFileNames((prev) => {
-          const next = { ...prev };
-          delete next[doc.id];
-          return next;
-        });
+    // Resolve direct source disk target (native Tauri path OR Chromium FileSystemFileHandle)
+    let diskTarget: LinkedSourceTarget | null = null;
+    const editableFormat = doc.sourceFormat;
+
+    if (doc.sourceFilePath && editableFormat) {
+      diskTarget = {
+        kind: 'tauri',
+        path: doc.sourceFilePath,
+        format: editableFormat,
+        name: doc.sourceFileName || getDisplayFileName(doc.sourceFilePath),
+      };
+    } else if (editableFormat) {
+      let handle = linkedFileHandlesRef.current.get(doc.id) ?? null;
+      if (!handle) {
+        const persisted = await loadFileHandleFromIndexedDb<FileSystemFileHandleLike>(doc.id);
+        if (persisted && typeof persisted.createWritable === 'function') {
+          handle = persisted;
+          linkedFileHandlesRef.current.set(doc.id, persisted);
+          setWebHandleLinkedDocIds((prev) => (prev[doc.id] ? prev : { ...prev, [doc.id]: true }));
+        }
+      }
+      if (handle) {
+        diskTarget = {
+          kind: 'web-handle',
+          handle,
+          format: editableFormat,
+          name: doc.sourceFileName || handle.name,
+        };
       }
     }
 
+    if (diskTarget) {
+      const payload = await buildExportPayload(diskTarget.format, doc.title, doc.contentHtml);
+      const writeResult = await writeBytesToSourceDiskFile(
+        diskTarget,
+        payload.bytes,
+        payload.blob
+      );
+      if (writeResult.ok) {
+        showSaveFeedback(`Saved to ${diskTarget.name}`, 'disk', 3500);
+        triggerSavedIndicator();
+        return;
+      }
+      showSaveFeedback(
+        `Saved in app · Could not overwrite ${diskTarget.name} (use Save As)`,
+        'warning',
+        5500
+      );
+      triggerSavedIndicator();
+      return;
+    }
+
+    if (doc.sourceFileName) {
+      showSaveFeedback(
+        `Saved in app · Use Save As to update ${doc.sourceFileName} on disk`,
+        'warning',
+        5500
+      );
+    } else {
+      showSaveFeedback('Saved in app storage', 'app', 2500);
+    }
+
     triggerSavedIndicator();
-  }, [triggerSavedIndicator]);
+  }, [editor, showSaveFeedback, triggerSavedIndicator]);
 
   const handleExportDocument = useCallback(
     async (format: ExportFormat, customFilename: string) => {
+      const activeId = activeDocIdRef.current;
+      const liveHtml = editor && !editor.isDestroyed ? editor.getHTML() : null;
       const currentDocs = documentsRef.current;
-      const doc = currentDocs.find((d) => d.id === activeDocIdRef.current) ?? currentDocs[0];
+      const doc = currentDocs.find((d) => d.id === activeId) ?? currentDocs[0];
       if (!doc) return;
+      const htmlToExport = liveHtml ?? doc.contentHtml;
 
-      const payload = await buildExportPayload(format, customFilename || doc.title, doc.contentHtml);
+      const payload = await buildExportPayload(format, customFilename || doc.title, htmlToExport);
       const formatMeta = EXPORT_FORMATS.find((f) => f.id === format) ?? EXPORT_FORMATS[0];
-      const pickerWin = window as SavePickerWindow;
 
-      if (typeof pickerWin.showSaveFilePicker === 'function') {
-        try {
-          const handle = await pickerWin.showSaveFilePicker({
-            suggestedName: payload.filename,
-            types: [
-              {
-                description: formatMeta.label,
-                accept: { [formatMeta.mimeType.split(';')[0]]: [formatMeta.extension] },
-              },
-            ],
-          });
-          const writable = await handle.createWritable();
-          await writable.write(payload.blob);
-          await writable.close();
-          linkedFileHandlesRef.current.set(doc.id, {
-            handle,
-            format,
-            name: handle.name || payload.filename,
-          });
-          setLinkedFileNames((prev) => ({ ...prev, [doc.id]: handle.name || payload.filename }));
-          triggerSavedIndicator();
-          return;
-        } catch (err) {
-          // User explicitly cancelled the native save dialog
-          if (err instanceof DOMException && err.name === 'AbortError') {
-            throw err;
-          }
-          // Fall back to standard file download when inside iframe / restricted context
-        }
+      const saved = await saveDocumentAsToDisk({
+        filename: payload.filename,
+        extension: formatMeta.extension,
+        filterLabel: formatMeta.label,
+        mimeType: formatMeta.mimeType,
+        bytes: payload.bytes,
+        blob: payload.blob,
+        triggerDownloadFallback: triggerBlobDownload,
+      });
+
+      if (saved.kind === 'cancelled') {
+        throw new DOMException('Save cancelled', 'AbortError');
       }
 
-      triggerBlobDownload(payload.blob, payload.filename);
+      if (isEditableExportFormat(format) && (saved.kind === 'tauri' || saved.kind === 'web-handle')) {
+        if (saved.kind === 'web-handle') {
+          linkedFileHandlesRef.current.set(doc.id, saved.handle);
+          setWebHandleLinkedDocIds((prev) => ({ ...prev, [doc.id]: true }));
+          void saveFileHandleToIndexedDb(doc.id, saved.handle);
+        }
+
+        const nextDocs = documentsRef.current.map((d) =>
+          d.id === doc.id
+            ? {
+                ...d,
+                contentHtml: htmlToExport,
+                updatedAt: Date.now(),
+                sourceFilePath: saved.kind === 'tauri' ? saved.path : undefined,
+                sourceFileName: saved.name,
+                sourceFormat: format,
+              }
+            : d
+        );
+        documentsRef.current = nextDocs;
+        setDocuments(nextDocs);
+        showSaveFeedback(`Saved to ${saved.name}`, 'disk', 4000);
+      } else {
+        showSaveFeedback(`Exported ${saved.name}`, 'disk', 4000);
+      }
+
       triggerSavedIndicator();
     },
-    [triggerSavedIndicator]
+    [editor, showSaveFeedback, triggerSavedIndicator]
   );
 
   // Apply or ignore individual proofread issue with atomic offset remapping & exact slice verification
@@ -1285,7 +1440,10 @@ export default function App() {
       }
 
       const key = e.key.toLowerCase();
-      if (key === 's' && !e.shiftKey) {
+      if (key === 'o' && !e.shiftKey) {
+        e.preventDefault();
+        void handleOpenDocument();
+      } else if (key === 's' && !e.shiftKey) {
         e.preventDefault();
         void handleSaveDocument();
       } else if (key === 's' && e.shiftKey) {
@@ -1327,7 +1485,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editor, settingsOpen, exportModalOpen, indentModalOpen, handleToggleEditPass, handleSaveDocument]);
+  }, [editor, settingsOpen, exportModalOpen, indentModalOpen, handleToggleEditPass, handleOpenDocument, handleSaveDocument]);
 
   const outlineTree = useMemo(() => buildOutlineTree(flatHeadings), [flatHeadings]);
   const metrics = useMemo(() => computeMetrics(plainText), [plainText]);
@@ -1363,13 +1521,35 @@ export default function App() {
     aiSettings.provider === 'ollama'
       ? aiSettings.ollamaRewriteModel || aiSettings.ollamaModel
       : aiSettings.cloudModel;
-  const activeLinkedFileName = linkedFileNames[activeDoc.id] ?? null;
+  const activeLinkedFileName =
+    activeDoc.sourceFileName ??
+    (activeDoc.sourceFilePath ? getDisplayFileName(activeDoc.sourceFilePath) : null);
+  const activeHasDirectDiskLink = Boolean(
+    activeDoc.sourceFormat &&
+      (activeDoc.sourceFilePath || webHandleLinkedDocIds[activeDoc.id])
+  );
 
   return (
     <div
       className={`h-screen w-full flex flex-col overflow-hidden pw-crt-surface pw-font-${fontChoice}`}
       style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
     >
+      {/* Hidden fallback file input for browsers without native disk handles (e.g. Safari) */}
+      <input
+        ref={fallbackFileInputRef}
+        type="file"
+        accept=".docx,.odt,.md,.markdown,.txt,.html,.htm"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            void handleFallbackImportFile(file);
+            e.target.value = '';
+          }
+        }}
+        className="hidden"
+        aria-hidden="true"
+      />
+
       {/* Top Bar & Document Tabs (Hidden in Focus Mode) */}
       {!focusMode && (
         <TopBar
@@ -1378,11 +1558,14 @@ export default function App() {
           outlineOpen={outlineOpen}
           saveStatus={saveStatus}
           linkedFileName={activeLinkedFileName}
+          hasDirectDiskLink={activeHasDirectDiskLink}
           onToggleOutline={() => setOutlineOpen((o) => !o)}
           onSelectDoc={handleSelectDoc}
           onCreateDoc={handleCreateDoc}
           onCloseDoc={handleCloseDoc}
-          onImportFile={handleImportFile}
+          onOpenDocument={() => {
+            void handleOpenDocument();
+          }}
           onSaveDocument={() => {
             void handleSaveDocument();
           }}
@@ -1717,6 +1900,9 @@ export default function App() {
       <StatusBar
         metrics={metrics}
         activeSectionTitle={activeSectionTitle}
+        linkedFileName={activeLinkedFileName}
+        hasDirectDiskLink={activeHasDirectDiskLink}
+        saveFeedback={saveFeedback}
         proofreadEnabled={proofreadEnabled}
         proofreadStatus={proofreadStatus}
         proofreadError={proofreadError}
@@ -1747,6 +1933,7 @@ export default function App() {
         documentTitle={activeDoc.title}
         wordCount={metrics.words}
         linkedFileName={activeLinkedFileName}
+        hasDirectDiskLink={activeHasDirectDiskLink}
         onExport={handleExportDocument}
         onClose={() => setExportModalOpen(false)}
       />

@@ -20,6 +20,7 @@ interface ExportSaveModalProps {
   documentTitle: string;
   wordCount: number;
   linkedFileName: string | null;
+  hasDirectDiskLink?: boolean;
   onExport: (format: ExportFormat, customFilename: string) => Promise<void>;
   onClose: () => void;
 }
@@ -37,6 +38,7 @@ export const ExportSaveModal: React.FC<ExportSaveModalProps> = ({
   documentTitle,
   wordCount,
   linkedFileName,
+  hasDirectDiskLink = false,
   onExport,
   onClose,
 }) => {
@@ -135,13 +137,14 @@ export const ExportSaveModal: React.FC<ExportSaveModalProps> = ({
             <HardDrive className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
             <div className="space-y-0.5 leading-relaxed">
               <p className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                Auto-Save is always active on your device
+                {linkedFileName && hasDirectDiskLink
+                  ? `Linked to source file: ${linkedFileName}`
+                  : 'Auto-saved in app storage (IndexedDB)'}
               </p>
               <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                Every edit is saved automatically to local IndexedDB storage (built for 300+ page
-                novels). Use <strong>Save As</strong> below to write a portable file to disk in any
-                format.
-                {linkedFileName ? ` Linked disk file: ${linkedFileName}.` : ''}
+                {linkedFileName && hasDirectDiskLink
+                  ? 'Pressing Save (Cmd/Ctrl+S) overwrites this source file directly on disk. Use Save As below to save a copy or switch formats.'
+                  : 'Edits are backed up inside the app automatically. Save as Word (.docx), LibreOffice (.odt), or Markdown (.md) below to link a disk file for direct Cmd/Ctrl+S saving.'}
               </p>
             </div>
           </div>

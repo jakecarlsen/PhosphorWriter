@@ -962,14 +962,16 @@ export async function buildExportPayload(
   format: ExportFormat,
   title: string,
   contentHtml: string
-): Promise<{ blob: Blob; filename: string; mimeType: string }> {
+): Promise<{ blob: Blob; bytes: Uint8Array; filename: string; mimeType: string }> {
   const safeBase = sanitizeFilename(title);
   const meta = EXPORT_FORMATS.find((f) => f.id === format) ?? EXPORT_FORMATS[0];
 
   if (format === 'md') {
     const md = htmlToMarkdown(contentHtml);
+    const bytes = new TextEncoder().encode(md);
     return {
-      blob: new Blob([md], { type: meta.mimeType }),
+      blob: new Blob([bytes.buffer as ArrayBuffer], { type: meta.mimeType }),
+      bytes,
       filename: `${safeBase}.md`,
       mimeType: meta.mimeType,
     };
@@ -978,6 +980,7 @@ export async function buildExportPayload(
     const bytes = await buildDocxBytes(title, contentHtml);
     return {
       blob: new Blob([bytes.buffer as ArrayBuffer], { type: meta.mimeType }),
+      bytes,
       filename: `${safeBase}.docx`,
       mimeType: meta.mimeType,
     };
@@ -986,6 +989,7 @@ export async function buildExportPayload(
     const bytes = await buildOdtBytes(title, contentHtml);
     return {
       blob: new Blob([bytes.buffer as ArrayBuffer], { type: meta.mimeType }),
+      bytes,
       filename: `${safeBase}.odt`,
       mimeType: meta.mimeType,
     };
@@ -994,6 +998,7 @@ export async function buildExportPayload(
     const bytes = await buildEpubBytes(title, contentHtml);
     return {
       blob: new Blob([bytes.buffer as ArrayBuffer], { type: meta.mimeType }),
+      bytes,
       filename: `${safeBase}.epub`,
       mimeType: meta.mimeType,
     };
@@ -1001,6 +1006,7 @@ export async function buildExportPayload(
   const pdfBytes = buildPdfBytes(title, contentHtml);
   return {
     blob: new Blob([pdfBytes.buffer as ArrayBuffer], { type: meta.mimeType }),
+    bytes: pdfBytes,
     filename: `${safeBase}.pdf`,
     mimeType: meta.mimeType,
   };

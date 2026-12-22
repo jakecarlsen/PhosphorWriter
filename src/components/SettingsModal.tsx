@@ -97,7 +97,8 @@ const RECOMMENDED_REWRITE_MODELS: Array<{ tag: string; note: string }> = [
 ];
 
 const SHORTCUTS = [
-  { keys: 'Ctrl / Cmd + S', action: 'Save manuscript (updates local storage & linked file)' },
+  { keys: 'Ctrl / Cmd + O', action: 'Open document from disk (.docx, .odt, .md, .txt, .html)' },
+  { keys: 'Ctrl / Cmd + S', action: 'Save directly to source file & local app backup' },
   { keys: 'Ctrl / Cmd + Shift + S', action: 'Save As / Export (DOCX, ODT, PDF, EPUB, MD)' },
   { keys: 'Ctrl / Cmd + B', action: 'Bold' },
   { keys: 'Ctrl / Cmd + I', action: 'Italic' },

@@ -1,18 +1,23 @@
 import type { WriterDocument } from '../types/editor';
 
 const DB_NAME = 'phosphorwrite_manuscripts_v1';
+const DB_VERSION = 2;
 const STORE_NAME = 'workspace';
+const HANDLES_STORE_NAME = 'file_handles';
 const DOCS_RECORD_KEY = 'documents';
 
 function openManuscriptDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
-      const req = indexedDB.open(DB_NAME, 1);
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           db.createObjectStore(STORE_NAME);
+        }
+        if (!db.objectStoreNames.contains(HANDLES_STORE_NAME)) {
+          db.createObjectStore(HANDLES_STORE_NAME);
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -68,6 +73,90 @@ export async function loadDocumentsFromIndexedDb(): Promise<WriterDocument[] | n
     } catch {
       db.close();
       resolve(null);
+    }
+  });
+}
+
+/**
+ * Persists a browser FileSystemFileHandle (Chrome/Edge/Brave/PWA) in IndexedDB so
+ * Cmd+S can continue saving directly back to the source .docx/.odt/.md file across sessions.
+ */
+export async function saveFileHandleToIndexedDb(
+  docId: string,
+  handle: unknown
+): Promise<boolean> {
+  const db = await openManuscriptDb();
+  if (!db || !db.objectStoreNames.contains(HANDLES_STORE_NAME)) {
+    db?.close();
+    return false;
+  }
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(HANDLES_STORE_NAME, 'readwrite');
+      tx.objectStore(HANDLES_STORE_NAME).put(handle, docId);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+export async function loadFileHandleFromIndexedDb<T = unknown>(
+  docId: string
+): Promise<T | null> {
+  const db = await openManuscriptDb();
+  if (!db || !db.objectStoreNames.contains(HANDLES_STORE_NAME)) {
+    db?.close();
+    return null;
+  }
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(HANDLES_STORE_NAME, 'readonly');
+      const req = tx.objectStore(HANDLES_STORE_NAME).get(docId);
+      req.onsuccess = () => {
+        db.close();
+        resolve((req.result as T | undefined) ?? null);
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+export async function deleteFileHandleFromIndexedDb(docId: string): Promise<void> {
+  const db = await openManuscriptDb();
+  if (!db || !db.objectStoreNames.contains(HANDLES_STORE_NAME)) {
+    db?.close();
+    return;
+  }
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(HANDLES_STORE_NAME, 'readwrite');
+      tx.objectStore(HANDLES_STORE_NAME).delete(docId);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
     }
   });
 }

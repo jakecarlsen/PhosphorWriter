@@ -1,13 +1,13 @@
-import React, { useRef } from 'react';
+import React from 'react';
 import {
   Check,
   Download,
+  FolderOpen,
   PanelLeft,
   Plus,
   Printer,
   Save,
   Settings,
-  Upload,
   X,
 } from 'lucide-react';
 import type { WriterDocument } from '../types/editor';
@@ -19,11 +19,12 @@ interface TopBarProps {
   outlineOpen: boolean;
   saveStatus: 'idle' | 'saving' | 'saved';
   linkedFileName?: string | null;
+  hasDirectDiskLink?: boolean;
   onToggleOutline: () => void;
   onSelectDoc: (id: string) => void;
   onCreateDoc: () => void;
   onCloseDoc: (id: string) => void;
-  onImportFile: (file: File) => void;
+  onOpenDocument: () => void;
   onSaveDocument: () => void;
   onOpenExportModal: () => void;
   onPrint: () => void;
@@ -36,26 +37,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   outlineOpen,
   saveStatus,
   linkedFileName,
+  hasDirectDiskLink = false,
   onToggleOutline,
   onSelectDoc,
   onCreateDoc,
   onCloseDoc,
-  onImportFile,
+  onOpenDocument,
   onSaveDocument,
   onOpenExportModal,
   onPrint,
   onOpenSettings,
 }) => {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      onImportFile(file);
-      e.target.value = '';
-    }
-  };
-
   return (
     <header
       className="no-print flex items-center justify-between gap-3 border-b px-3 sm:px-4 h-12 shrink-0 select-none"
@@ -115,7 +107,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
                   outlineColor: 'var(--accent)',
                 }}
-                title={doc.title}
+                title={doc.sourceFilePath || doc.sourceFileName || doc.title}
               >
                 {doc.title || 'Untitled Document'}
               </button>
@@ -154,33 +146,27 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Zone 3: File & Settings Actions */}
       <div className="flex items-center gap-1 shrink-0">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".docx,.odt,.md,.markdown,.txt,.html,.htm"
-          onChange={handleFileChange}
-          className="hidden"
-          aria-hidden="true"
-        />
         <button
           type="button"
-          onClick={() => fileInputRef.current?.click()}
-          aria-label="Import document"
-          title="Import Word (.docx), LibreOffice (.odt), Markdown, Text, or HTML"
+          onClick={onOpenDocument}
+          aria-label="Open document"
+          title="Open Word (.docx), LibreOffice (.odt), Markdown, Text, or HTML from disk (Ctrl/Cmd+O)"
           className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{ color: 'var(--text-secondary)', outlineColor: 'var(--accent)' }}
         >
-          <Upload className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">Import</span>
+          <FolderOpen className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">Open</span>
         </button>
         <button
           type="button"
           onClick={onSaveDocument}
           aria-label="Save document"
           title={
-            linkedFileName
-              ? `Save to ${linkedFileName} & local storage (Ctrl/Cmd+S)`
-              : 'Save manuscript to local storage (Ctrl/Cmd+S)'
+            linkedFileName && hasDirectDiskLink
+              ? `Save directly to ${linkedFileName} (Ctrl/Cmd+S)`
+              : linkedFileName
+                ? `Save in app storage — use Save As to overwrite ${linkedFileName} on disk (Ctrl/Cmd+S)`
+                : 'Save manuscript (Ctrl/Cmd+S)'
           }
           className="inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{
@@ -195,7 +181,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Save className="w-3.5 h-3.5" />
           )}
           <span className="hidden md:inline">
-            {saveStatus === 'saved' ? 'Saved' : 'Save'}
+            {saveStatus === 'saving' ? 'Saving...' : saveStatus === 'saved' ? 'Saved' : 'Save'}
           </span>
         </button>
         <button

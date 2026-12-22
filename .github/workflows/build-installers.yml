@@ -58,39 +58,7 @@ jobs:
               --before-dev-command "npm run dev" \
               --before-build-command "npm run build"
           fi
-          node -e '
-            const fs = require("fs");
-            const path = "src-tauri/tauri.conf.json";
-            const conf = JSON.parse(fs.readFileSync(path, "utf8"));
-            conf.productName = "PhosphorWrite";
-            conf.version = "1.0.0";
-            conf.identifier = "com.phosphorwrite.editor";
-            conf.build = {
-              ...(conf.build || {}),
-              frontendDist: "../dist",
-              devUrl: "http://localhost:3000",
-              beforeDevCommand: "npm run dev",
-              beforeBuildCommand: "npm run build"
-            };
-            conf.app = conf.app || {};
-            conf.app.security = { ...(conf.app.security || {}), csp: null };
-            conf.app.windows = [
-              {
-                title: "PhosphorWrite",
-                width: 1360,
-                height: 860,
-                minWidth: 390,
-                minHeight: 600,
-                resizable: true
-              }
-            ];
-            conf.bundle = {
-              ...(conf.bundle || {}),
-              active: true,
-              targets: "all"
-            };
-            fs.writeFileSync(path, JSON.stringify(conf, null, 2));
-          '
+          node scripts/configure-tauri.mjs
           if [ -f "public/pwa-512x512.png" ]; then
             npx tauri icon public/pwa-512x512.png
           fi
@@ -153,18 +121,7 @@ jobs:
               --before-dev-command "npm run dev" \
               --before-build-command "npm run build"
           fi
-          node -e '
-            const fs = require("fs");
-            const path = "src-tauri/tauri.conf.json";
-            const conf = JSON.parse(fs.readFileSync(path, "utf8"));
-            conf.productName = "PhosphorWrite";
-            conf.version = "1.0.0";
-            conf.identifier = "com.phosphorwrite.editor";
-            conf.app = conf.app || {};
-            conf.app.security = { ...(conf.app.security || {}), csp: null };
-            conf.bundle = { ...(conf.bundle || {}), active: true, targets: "all" };
-            fs.writeFileSync(path, JSON.stringify(conf, null, 2));
-          '
+          node scripts/configure-tauri.mjs
           if [ -f "public/pwa-512x512.png" ]; then
             npx tauri icon public/pwa-512x512.png
           fi

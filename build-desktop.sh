@@ -91,28 +91,8 @@ else
   echo "[4/5] Tauri wrapper already initialized."
 fi
 
-# Ensure a valid non-default bundle identifier and crisp window defaults (Tauri v2 rejects com.tauri.dev)
-node -e '
-  const fs = require("fs");
-  const path = "src-tauri/tauri.conf.json";
-  const conf = JSON.parse(fs.readFileSync(path, "utf8"));
-  conf.productName = "PhosphorWrite";
-  conf.version = "1.0.0";
-  conf.identifier = "com.phosphorwrite.editor";
-  conf.app = conf.app || {};
-  conf.app.security = { ...(conf.app.security || {}), csp: null };
-  conf.app.windows = [
-    {
-      title: "PhosphorWrite",
-      width: 1360,
-      height: 860,
-      minWidth: 390,
-      minHeight: 600,
-      resizable: true
-    }
-  ];
-  fs.writeFileSync(path, JSON.stringify(conf, null, 2));
-'
+# Configure bundle identifier, window defaults, and native Open/Save disk commands
+node scripts/configure-tauri.mjs
 
 if [ -f "public/pwa-512x512.png" ]; then
   npx tauri icon public/pwa-512x512.png

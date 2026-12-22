@@ -2,9 +2,17 @@ import React from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { AiProvider, DocumentMetrics } from '../types/editor';
 
+export interface SaveFeedbackNotice {
+  text: string;
+  tone: 'disk' | 'app' | 'warning';
+}
+
 interface StatusBarProps {
   metrics: DocumentMetrics;
   activeSectionTitle: string | null;
+  linkedFileName?: string | null;
+  hasDirectDiskLink?: boolean;
+  saveFeedback?: SaveFeedbackNotice | null;
   proofreadEnabled: boolean;
   proofreadStatus: 'idle' | 'checking' | 'error';
   proofreadError: string | null;
@@ -19,6 +27,9 @@ interface StatusBarProps {
 export const StatusBar: React.FC<StatusBarProps> = ({
   metrics,
   activeSectionTitle,
+  linkedFileName,
+  hasDirectDiskLink = false,
+  saveFeedback,
   proofreadEnabled,
   proofreadStatus,
   proofreadError,
@@ -56,7 +67,38 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         <span className="hidden md:inline">
           {metrics.readingTimeMinutes === 0 ? '< 1 min read' : `${metrics.readingTimeMinutes} min read`}
         </span>
-        {activeSectionTitle && (
+        {saveFeedback ? (
+          <>
+            <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>·</span>
+            <span
+              role="status"
+              className="truncate max-w-[300px]"
+              style={{
+                color:
+                  saveFeedback.tone === 'warning'
+                    ? 'var(--danger)'
+                    : saveFeedback.tone === 'disk'
+                      ? 'var(--accent)'
+                      : 'var(--text-secondary)',
+                fontFamily: 'var(--font-ui)',
+              }}
+              title={saveFeedback.text}
+            >
+              {saveFeedback.text}
+            </span>
+          </>
+        ) : linkedFileName && hasDirectDiskLink ? (
+          <>
+            <span aria-hidden="true" className="hidden lg:inline" style={{ color: 'var(--text-muted)' }}>·</span>
+            <span
+              className="hidden lg:inline truncate max-w-[200px]"
+              style={{ color: 'var(--accent)', fontFamily: 'var(--font-ui)' }}
+              title={`Save (Ctrl/Cmd+S) writes directly back to ${linkedFileName}`}
+            >
+              File: {linkedFileName}
+            </span>
+          </>
+        ) : activeSectionTitle ? (
           <>
             <span aria-hidden="true" className="hidden lg:inline" style={{ color: 'var(--text-muted)' }}>·</span>
             <span
@@ -67,7 +109,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               Section: {activeSectionTitle}
             </span>
           </>
-        )}
+        ) : null}
       </div>
 
       {/* Right: Completely silent when Proofreading is OFF (true distraction-free mode) */}
