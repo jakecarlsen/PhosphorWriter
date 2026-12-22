@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { ProseMirrorIssueRange } from '../types/editor';
 import {
   buildOutlineTree,
   computeEditPassNextStart,
@@ -10,6 +11,8 @@ import {
   markdownToHtml,
   mergeWindowIssues,
   normalizeOllamaBaseUrl,
+  pickNextIssueIdAfterResolve,
+  remapIssuesAfterReplacement,
   resolveIssueRanges,
   sanitizeHtmlForEditor,
   selectEditPassWindow,
@@ -217,4 +220,77 @@ test('mergeWindowIssues replaces issues inside window while preserving earlier/l
   );
 });
 
+test('remapIssuesAfterReplacement shifts subsequent issues accurately across sequential fixes of different lengths', () => {
+  // Simulate a paragraph with 3 errors whose fixes have +1, -2, and +3 length deltas
+  let doc = 'I dont know if therre is a lot of errors here.';
+  const makeIssue = (id: string, original: string, suggestion: string) => {
+    const start = doc.indexOf(original);
+    return {
+      id,
+      original,
+      suggestion,
+      category: 'spelling' as const,
+      explanation: 'fix',
+      from: start,
+      to: start + original.length,
+      pmFrom: start,
+      pmTo: start + original.length,
+    };
+  };
 
+  let queue: ProseMirrorIssueRange[] = [
+    makeIssue('i1', 'dont', "don't"),       // +1 char
+    makeIssue('i2', 'therre', 'there'),     // -1 char
+    makeIssue('i3', 'a lot of', 'many'),    // -4 chars
+  ];
+
+  // Apply fix 1 ("dont" -> "don't", delta = +1)
+  const f1 = queue[0];
+  doc = doc.slice(0, f1.pmFrom) + f1.suggestion + doc.slice(f1.pmTo);
+  queue = remapIssuesAfterReplacement(queue, f1.id, f1.pmFrom, f1.pmTo, f1.suggestion.length, (a, b) => doc.slice(a, b));
+  assert.equal(queue.length, 2);
+  assert.equal(doc.slice(queue[0].pmFrom, queue[0].pmTo), 'therre');
+  assert.equal(doc.slice(queue[1].pmFrom, queue[1].pmTo), 'a lot of');
+
+  // Apply fix 2 ("therre" -> "there", delta = -1)
+  const f2 = queue[0];
+  doc = doc.slice(0, f2.pmFrom) + f2.suggestion + doc.slice(f2.pmTo);
+  queue = remapIssuesAfterReplacement(queue, f2.id, f2.pmFrom, f2.pmTo, f2.suggestion.length, (a, b) => doc.slice(a, b));
+  assert.equal(queue.length, 1);
+  assert.equal(doc.slice(queue[0].pmFrom, queue[0].pmTo), 'a lot of');
+
+  // Apply fix 3 ("a lot of" -> "many", delta = -4)
+  const f3 = queue[0];
+  doc = doc.slice(0, f3.pmFrom) + f3.suggestion + doc.slice(f3.pmTo);
+  queue = remapIssuesAfterReplacement(queue, f3.id, f3.pmFrom, f3.pmTo, f3.suggestion.length, (a, b) => doc.slice(a, b));
+  assert.equal(queue.length, 0);
+  assert.equal(doc, "I don't know if there is many errors here.");
+});
+
+test('remapIssuesAfterReplacement keeps earlier issues untouched, drops overlapping issues, and advances forward', () => {
+  const doc = 'First typo and second fixed third typo.';
+  const issues = [
+    { id: 'before', original: 'First', suggestion: '1st', category: 'grammar' as const, explanation: '', from: 0, to: 5, pmFrom: 0, pmTo: 5 },
+    { id: 'applied', original: 'second', suggestion: '2nd', category: 'grammar' as const, explanation: '', from: 15, to: 21, pmFrom: 15, pmTo: 21 },
+    { id: 'overlap', original: 'second fixed', suggestion: 'fixed', category: 'grammar' as const, explanation: '', from: 15, to: 27, pmFrom: 15, pmTo: 27 },
+    { id: 'after', original: 'third', suggestion: '3rd', category: 'grammar' as const, explanation: '', from: 28, to: 33, pmFrom: 28, pmTo: 33 },
+  ];
+  const nextDoc = doc.slice(0, 15) + '2nd' + doc.slice(21); // delta = -3
+  const remaining = remapIssuesAfterReplacement(
+    issues,
+    'applied',
+    15,
+    21,
+    3,
+    (a, b) => nextDoc.slice(a, b)
+  );
+  assert.deepEqual(
+    remaining.map((i) => ({ id: i.id, slice: nextDoc.slice(i.pmFrom, i.pmTo) })),
+    [
+      { id: 'before', slice: 'First' },
+      { id: 'after', slice: 'third' },
+    ]
+  );
+  // Next issue should advance forward to 'after' instead of jumping backward to 'before'
+  assert.equal(pickNextIssueIdAfterResolve(15, remaining), 'after');
+});

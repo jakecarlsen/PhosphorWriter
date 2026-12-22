@@ -8,6 +8,7 @@ import {
   Bold,
   Code,
   FileText,
+  IndentIncrease,
   Italic,
   Link as LinkIcon,
   List,
@@ -37,6 +38,7 @@ interface FormatToolbarProps {
   editPassActive: boolean;
   rewriteAllowed: boolean;
   findOpen: boolean;
+  hasCustomIndent: boolean;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeFont: (font: EditorFontChoice) => void;
   onTogglePrintLayout: () => void;
@@ -46,6 +48,7 @@ interface FormatToolbarProps {
   onToggleRewriteAllowed: () => void;
   onToggleFind: () => void;
   onRequestInsertLink: () => void;
+  onOpenIndentModal: () => void;
 }
 
 interface ToolbarBtnProps {
@@ -101,6 +104,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   editPassActive,
   rewriteAllowed,
   findOpen,
+  hasCustomIndent,
   onChangeTheme,
   onChangeFont,
   onTogglePrintLayout,
@@ -110,6 +114,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onToggleRewriteAllowed,
   onToggleFind,
   onRequestInsertLink,
+  onOpenIndentModal,
 }) => {
   const currentHeading = editor?.isActive('heading', { level: 1 })
     ? 'h1'
@@ -136,7 +141,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
     <div
       role="toolbar"
       aria-label="Document formatting and workspace controls"
-      className="no-print flex items-center justify-between gap-2 border-b px-3 py-1.5 overflow-x-auto shrink-0"
+      className="no-print flex items-center justify-between gap-1.5 border-b px-2.5 py-1.5 overflow-x-auto shrink-0"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-subtle)',
@@ -270,6 +275,14 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         >
           <AlignJustify className="w-3.5 h-3.5" />
         </ToolbarBtn>
+        <ToolbarBtn
+          label="Indentation options"
+          title="Indentation Options (First line, Hanging, Left/Right)"
+          active={hasCustomIndent}
+          onClick={onOpenIndentModal}
+        >
+          <IndentIncrease className="w-3.5 h-3.5" />
+        </ToolbarBtn>
 
         <Divider />
 
@@ -318,7 +331,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       </div>
 
       {/* Right: AI Guardrails, Layout & Visual Theme Switcher */}
-      <div className="flex items-center gap-1.5 shrink-0 pl-1">
+      <div className="flex items-center gap-1 shrink-0 pl-0.5">
         {/* Background Spelling & Grammar Toggle */}
         <button
           type="button"
@@ -330,7 +343,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
               ? 'Background AI spelling & grammar is ON (click for distraction-free mode)'
               : 'Proofreading is OFF — distraction-free writing'
           }
-          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          className="inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: proofreadEnabled ? 'var(--accent-soft)' : 'transparent',
             borderColor: proofreadEnabled ? 'var(--accent)' : 'var(--border-subtle)',
@@ -348,7 +361,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           aria-pressed={editPassActive}
           onClick={onToggleEditPass}
           title="Long Editing Pass: start at your cursor and roll forward a few paragraphs at a time (Ctrl/Cmd+Shift+E)"
-          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          className="inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: editPassActive ? 'var(--accent)' : 'transparent',
             borderColor: editPassActive ? 'var(--accent)' : 'var(--border-subtle)',
@@ -367,7 +380,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           aria-checked={rewriteAllowed}
           onClick={onToggleRewriteAllowed}
           title="Grant explicit permission for AI rewriting and open the revision prompt bar"
-          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          className="inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: rewriteAllowed ? 'var(--accent)' : 'var(--bg-elevated)',
             borderColor: rewriteAllowed ? 'var(--accent)' : 'var(--border-strong)',

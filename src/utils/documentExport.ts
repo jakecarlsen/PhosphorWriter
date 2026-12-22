@@ -1,6 +1,13 @@
 import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
+import type { ParagraphIndentConfig } from '../types/editor';
 import { htmlToMarkdown, sanitizeHtmlForEditor } from './documentLogic';
+import {
+  buildIndentInlineStyle,
+  hasNonZeroIndent,
+  normalizeParagraphIndent,
+  parseIndentFromHtmlAttrs,
+} from './indentLogic';
 
 export type ExportFormat = 'docx' | 'odt' | 'pdf' | 'epub' | 'md';
 
@@ -61,7 +68,7 @@ export interface DocInlineRun {
 
 export type DocBlock =
   | { type: 'heading'; level: 1 | 2 | 3; runs: DocInlineRun[] }
-  | { type: 'paragraph'; runs: DocInlineRun[] }
+  | { type: 'paragraph'; runs: DocInlineRun[]; indent?: ParagraphIndentConfig }
   | { type: 'blockquote'; runs: DocInlineRun[] }
   | { type: 'list-item'; ordered: boolean; index: number; runs: DocInlineRun[] }
   | { type: 'hr' };
@@ -158,7 +165,7 @@ export function parseHtmlToBlocks(html: string): DocBlock[] {
   const blocks: DocBlock[] = [];
   const clean = html.replace(/\r\n/g, '\n');
   const blockRegex =
-    /<(h1|h2|h3|p|blockquote|ul|ol)(?:\s[^>]*)?>([\s\S]*?)<\/\1>|<hr\s*\/?>/gi;
+    /<(h1|h2|h3|p|blockquote|ul|ol)((?:\s[^>]*)?)>([\s\S]*?)<\/\1>|<hr\s*\/?>/gi;
 
   let match: RegExpExecArray | null;
   while ((match = blockRegex.exec(clean)) !== null) {
@@ -169,7 +176,8 @@ export function parseHtmlToBlocks(html: string): DocBlock[] {
     }
 
     const tag = (match[1] || '').toLowerCase();
-    const inner = match[2] || '';
+    const attrs = match[2] || '';
+    const inner = match[3] || '';
 
     if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
       const level = Number(tag.slice(1)) as 1 | 2 | 3;
@@ -198,7 +206,8 @@ export function parseHtmlToBlocks(html: string): DocBlock[] {
     } else if (tag === 'p') {
       const runs = parseInlineRuns(inner);
       if (runs.some((r) => r.text.trim())) {
-        blocks.push({ type: 'paragraph', runs });
+        const indent = parseIndentFromHtmlAttrs(attrs);
+        blocks.push(indent ? { type: 'paragraph', runs, indent } : { type: 'paragraph', runs });
       }
     }
   }
@@ -266,7 +275,25 @@ export async function buildDocxBytes(title: string, contentHtml: string): Promis
         const prefixedRuns: DocInlineRun[] = [{ text: prefix }, ...block.runs];
         return `<w:p><w:pPr><w:ind w:left="540" w:hanging="240"/><w:spacing w:after="80"/></w:pPr>${renderDocxRuns(prefixedRuns)}</w:p>`;
       }
-      return `<w:p><w:pPr><w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr>${renderDocxRuns(block.runs)}</w:p>`;
+      let indXml = '';
+      if (block.indent && hasNonZeroIndent(block.indent)) {
+        const norm = normalizeParagraphIndent(block.indent);
+        const indAttrs: string[] = [];
+        if (norm.specialType === 'hanging' && norm.specialIndent > 0) {
+          indAttrs.push(`w:left="${Math.round((norm.leftIndent + norm.specialIndent) * 1440)}"`);
+          indAttrs.push(`w:hanging="${Math.round(norm.specialIndent * 1440)}"`);
+        } else {
+          if (norm.leftIndent > 0) indAttrs.push(`w:left="${Math.round(norm.leftIndent * 1440)}"`);
+          if (norm.specialType === 'first-line' && norm.specialIndent > 0) {
+            indAttrs.push(`w:firstLine="${Math.round(norm.specialIndent * 1440)}"`);
+          }
+        }
+        if (norm.rightIndent > 0) indAttrs.push(`w:right="${Math.round(norm.rightIndent * 1440)}"`);
+        if (indAttrs.length > 0) {
+          indXml = `<w:ind ${indAttrs.join(' ')}/>`;
+        }
+      }
+      return `<w:p><w:pPr>${indXml}<w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr>${renderDocxRuns(block.runs)}</w:p>`;
     })
     .join('\n');
 
@@ -385,6 +412,33 @@ export async function buildOdtBytes(title: string, contentHtml: string): Promise
   // ODF spec requires mimetype to be the FIRST entry and UNCOMPRESSED (STORE)
   zip.file('mimetype', 'application/vnd.oasis.opendocument.text', { compression: 'STORE' });
 
+  const autoStylesMap = new Map<string, { name: string; propsXml: string }>();
+  const getOdtIndentStyleName = (indent?: ParagraphIndentConfig): string => {
+    if (!indent || !hasNonZeroIndent(indent)) return 'Text_20_body';
+    const norm = normalizeParagraphIndent(indent);
+    const key = `${norm.leftIndent}|${norm.rightIndent}|${norm.specialType}|${norm.specialIndent}`;
+    const existing = autoStylesMap.get(key);
+    if (existing) return existing.name;
+
+    const name = `P_Indent_${autoStylesMap.size + 1}`;
+    const attrs: string[] = [];
+    if (norm.specialType === 'hanging' && norm.specialIndent > 0) {
+      const totalLeft = Math.round((norm.leftIndent + norm.specialIndent) * 100) / 100;
+      attrs.push(`fo:margin-left="${totalLeft}in"`);
+      attrs.push(`fo:text-indent="-${norm.specialIndent}in"`);
+    } else {
+      if (norm.leftIndent > 0) attrs.push(`fo:margin-left="${norm.leftIndent}in"`);
+      if (norm.specialType === 'first-line' && norm.specialIndent > 0) {
+        attrs.push(`fo:text-indent="${norm.specialIndent}in"`);
+      }
+    }
+    if (norm.rightIndent > 0) attrs.push(`fo:margin-right="${norm.rightIndent}in"`);
+
+    const propsXml = `    <style:style style:name="${name}" style:family="paragraph" style:parent-style-name="Text_20_body">\n      <style:paragraph-properties ${attrs.join(' ')}/>\n    </style:style>`;
+    autoStylesMap.set(key, { name, propsXml });
+    return name;
+  };
+
   const bodyParts: string[] = [];
   for (const block of blocks) {
     if (block.type === 'hr') {
@@ -403,8 +457,9 @@ export async function buildOdtBytes(title: string, contentHtml: string): Promise
         `<text:p text:style-name="P_ListItem">${escapeXml(prefix)}${renderOdtRuns(block.runs)}</text:p>`
       );
     } else {
+      const pStyle = getOdtIndentStyleName(block.indent);
       bodyParts.push(
-        `<text:p text:style-name="Text_20_body">${renderOdtRuns(block.runs)}</text:p>`
+        `<text:p text:style-name="${pStyle}">${renderOdtRuns(block.runs)}</text:p>`
       );
     }
   }
@@ -473,11 +528,18 @@ export async function buildOdtBytes(title: string, contentHtml: string): Promise
 </office:document-styles>`
   );
 
+  const autoStylesBlock =
+    autoStylesMap.size > 0
+      ? `  <office:automatic-styles>\n${Array.from(autoStylesMap.values())
+          .map((s) => s.propsXml)
+          .join('\n')}\n  </office:automatic-styles>\n`
+      : '';
+
   zip.file(
     'content.xml',
     `<?xml version="1.0" encoding="UTF-8"?>
-<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2">
-  <office:body>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" office:version="1.2">
+${autoStylesBlock}  <office:body>
     <office:text>
 ${bodyParts.join('\n')}
     </office:text>
@@ -617,7 +679,9 @@ hr { border: none; border-top: 1px solid #aaa; margin: 1.5em 0; }`
       } else if (block.type === 'blockquote') {
         htmlParts.push(`<blockquote><p>${renderXhtmlRuns(block.runs)}</p></blockquote>`);
       } else {
-        htmlParts.push(`<p>${renderXhtmlRuns(block.runs)}</p>`);
+        const inlineStyle = block.indent ? buildIndentInlineStyle(block.indent) : '';
+        const styleAttr = inlineStyle ? ` style="${escapeXml(inlineStyle)}"` : '';
+        htmlParts.push(`<p${styleAttr}>${renderXhtmlRuns(block.runs)}</p>`);
       }
     }
     closeList();
@@ -822,7 +886,7 @@ export function buildPdfBytes(title: string, contentHtml: string): Uint8Array {
       continue;
     }
 
-    // Standard body paragraph (supports uniform bold/italic emphasis detection)
+    // Standard body paragraph (supports custom Left/Right/First-Line/Hanging indentation)
     const allBold = block.runs.length > 0 && block.runs.every((r) => !r.text.trim() || r.bold);
     const allItalic = block.runs.length > 0 && block.runs.every((r) => !r.text.trim() || r.italic);
     const fontStyle = allBold && allItalic ? 'bolditalic' : allBold ? 'bold' : allItalic ? 'italic' : 'normal';
@@ -831,11 +895,47 @@ export function buildPdfBytes(title: string, contentHtml: string): Uint8Array {
     const lineHeight = 17.5;
     doc.setFont('times', fontStyle);
     doc.setFontSize(fontSize);
-    const lines = doc.splitTextToSize(plain, contentWidth) as string[];
-    for (const line of lines) {
+
+    const normIndent = normalizeParagraphIndent(block.indent);
+    const leftPt = normIndent.leftIndent * 72;
+    const rightPt = normIndent.rightIndent * 72;
+    const specialPt = normIndent.specialIndent * 72;
+
+    let firstLineX = marginX + leftPt;
+    let bodyLineX = marginX + leftPt;
+    if (normIndent.specialType === 'first-line' && specialPt > 0) {
+      firstLineX = marginX + leftPt + specialPt;
+    } else if (normIndent.specialType === 'hanging' && specialPt > 0) {
+      bodyLineX = marginX + leftPt + specialPt;
+    }
+
+    const firstLineWidth = Math.max(120, contentWidth - (firstLineX - marginX) - rightPt);
+    const bodyLineWidth = Math.max(120, contentWidth - (bodyLineX - marginX) - rightPt);
+
+    if (firstLineX !== bodyLineX) {
+      // Split first line at its distinct width, then wrap remaining words at bodyLineWidth
+      const firstPass = doc.splitTextToSize(plain, firstLineWidth) as string[];
+      const firstLine = firstPass[0] ?? '';
+      const remainder = plain.slice(firstLine.length).trimStart();
       ensureSpace(lineHeight);
-      doc.text(line, marginX, y);
+      doc.text(firstLine, firstLineX, y);
       y += lineHeight;
+
+      if (remainder) {
+        const restLines = doc.splitTextToSize(remainder, bodyLineWidth) as string[];
+        for (const line of restLines) {
+          ensureSpace(lineHeight);
+          doc.text(line, bodyLineX, y);
+          y += lineHeight;
+        }
+      }
+    } else {
+      const lines = doc.splitTextToSize(plain, bodyLineWidth) as string[];
+      for (const line of lines) {
+        ensureSpace(lineHeight);
+        doc.text(line, bodyLineX, y);
+        y += lineHeight;
+      }
     }
     y += 10;
   }
@@ -957,6 +1057,32 @@ export async function parseDocxBytesToHtml(bytes: ArrayBuffer | Uint8Array): Pro
 
     const joined = runParts.join('').trim();
     if (joined) {
+      if (tag === 'p') {
+        const indTag = pInner.match(/<w:ind\s+([^/>]+)\/?\s*>/i)?.[1] || '';
+        const twipToIn = (val?: string) => (val ? Math.round((Number(val) / 1440) * 100) / 100 : 0);
+        const wLeft = twipToIn(indTag.match(/w:left="(\d+)"/i)?.[1]);
+        const wRight = twipToIn(indTag.match(/w:right="(\d+)"/i)?.[1]);
+        const wFirst = twipToIn(indTag.match(/w:firstLine="(\d+)"/i)?.[1]);
+        const wHanging = twipToIn(indTag.match(/w:hanging="(\d+)"/i)?.[1]);
+
+        const importedIndent = normalizeParagraphIndent(
+          wHanging > 0
+            ? { leftIndent: Math.max(0, wLeft - wHanging), rightIndent: wRight, specialType: 'hanging', specialIndent: wHanging }
+            : { leftIndent: wLeft, rightIndent: wRight, specialType: wFirst > 0 ? 'first-line' : 'none', specialIndent: wFirst }
+        );
+        if (hasNonZeroIndent(importedIndent)) {
+          const style = buildIndentInlineStyle(importedIndent);
+          const dataParts: string[] = [`style="${style}"`];
+          if (importedIndent.leftIndent > 0) dataParts.push(`data-left-indent="${importedIndent.leftIndent}"`);
+          if (importedIndent.rightIndent > 0) dataParts.push(`data-right-indent="${importedIndent.rightIndent}"`);
+          if (importedIndent.specialType !== 'none' && importedIndent.specialIndent > 0) {
+            dataParts.push(`data-special-indent-type="${importedIndent.specialType}"`);
+            dataParts.push(`data-special-indent="${importedIndent.specialIndent}"`);
+          }
+          htmlParts.push(`<p ${dataParts.join(' ')}>${joined}</p>`);
+          continue;
+        }
+      }
       htmlParts.push(`<${tag}>${joined}</${tag}>`);
     }
   }

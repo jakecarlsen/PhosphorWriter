@@ -473,4 +473,77 @@ export function mergeWindowIssues(
     .sort((a, b) => a.pmFrom - b.pmFrom);
 }
 
+/**
+ * Atomically shifts remaining proofread issue ranges after replacing [editFrom, editTo]
+ * with a replacement string of `replacementLength`, dropping the applied issue and any
+ * overlapping issues, and optionally verifying each shifted slice still matches `issue.original`.
+ */
+export function remapIssuesAfterReplacement(
+  issues: ProseMirrorIssueRange[],
+  appliedIssueId: string,
+  editFrom: number,
+  editTo: number,
+  replacementLength: number,
+  getDocSlice?: (from: number, to: number) => string
+): ProseMirrorIssueRange[] {
+  const delta = replacementLength - (editTo - editFrom);
+  const remapped: ProseMirrorIssueRange[] = [];
 
+  for (const issue of issues) {
+    if (issue.id === appliedIssueId) continue;
+
+    // Drop any other issue whose span overlaps the edited region
+    if (issue.pmFrom < editTo && issue.pmTo > editFrom) {
+      continue;
+    }
+
+    let nextPmFrom = issue.pmFrom;
+    let nextPmTo = issue.pmTo;
+    let nextFrom = issue.from;
+    let nextTo = issue.to;
+
+    if (issue.pmFrom >= editTo) {
+      nextPmFrom += delta;
+      nextPmTo += delta;
+      nextFrom += delta;
+      nextTo += delta;
+    }
+
+    if (nextPmFrom < 0 || nextPmTo <= nextPmFrom) continue;
+
+    if (getDocSlice) {
+      let liveSlice = '';
+      try {
+        liveSlice = getDocSlice(nextPmFrom, nextPmTo);
+      } catch {
+        continue;
+      }
+      if (liveSlice !== issue.original) {
+        continue;
+      }
+    }
+
+    remapped.push({
+      ...issue,
+      from: nextFrom,
+      to: nextTo,
+      pmFrom: nextPmFrom,
+      pmTo: nextPmTo,
+    });
+  }
+
+  return remapped.sort((a, b) => a.pmFrom - b.pmFrom);
+}
+
+/**
+ * Picks the next logical issue to focus after accepting or dismissing an issue
+ * (advancing forward in document order, wrapping to the first remaining issue at the end).
+ */
+export function pickNextIssueIdAfterResolve(
+  resolvedPmFrom: number,
+  remainingIssues: ProseMirrorIssueRange[]
+): string | null {
+  if (remainingIssues.length === 0) return null;
+  const nextForward = remainingIssues.find((item) => item.pmFrom >= resolvedPmFrom);
+  return (nextForward ?? remainingIssues[0]).id;
+}

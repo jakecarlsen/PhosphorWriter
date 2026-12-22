@@ -136,6 +136,25 @@ export function mapRawIssuesToProseMirror(
   return mapRawIssuesToWindowProseMirror(doc, rawIssues, 0, doc.content.size);
 }
 
+export function areIssueListsEqual(
+  a: ProseMirrorIssueRange[],
+  b: ProseMirrorIssueRange[]
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].pmFrom !== b[i].pmFrom ||
+      a[i].pmTo !== b[i].pmTo ||
+      a[i].original !== b[i].original ||
+      a[i].suggestion !== b[i].suggestion
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export const ProofreadDecorations = Extension.create<ProofreadExtensionOptions>({
   name: 'proofreadDecorations',
 
@@ -169,11 +188,12 @@ export const ProofreadDecorations = Extension.create<ProofreadExtensionOptions>(
               };
             }
             if (tr.docChanged && (prev.issues.length > 0 || prev.activeWindowRanges.length > 0)) {
+              const docSize = tr.doc.content.size;
               const remapped: ProseMirrorIssueRange[] = [];
               for (const issue of prev.issues) {
                 const nextFrom = tr.mapping.map(issue.pmFrom, 1);
                 const nextTo = tr.mapping.map(issue.pmTo, -1);
-                if (nextTo > nextFrom) {
+                if (nextFrom >= 0 && nextTo > nextFrom && nextTo <= docSize) {
                   const currentSlice = tr.doc.textBetween(nextFrom, nextTo, '\n');
                   if (currentSlice === issue.original) {
                     remapped.push({ ...issue, pmFrom: nextFrom, pmTo: nextTo });
@@ -185,7 +205,7 @@ export const ProofreadDecorations = Extension.create<ProofreadExtensionOptions>(
                   from: tr.mapping.map(r.from, -1),
                   to: tr.mapping.map(r.to, 1),
                 }))
-                .filter((r) => r.from >= 0 && r.to > r.from && r.to <= tr.doc.content.size);
+                .filter((r) => r.from >= 0 && r.to > r.from && r.to <= docSize);
               return { ...prev, issues: remapped, activeWindowRanges: remappedWindows };
             }
             return prev;

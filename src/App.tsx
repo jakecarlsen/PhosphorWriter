@@ -9,6 +9,7 @@ import type {
   AiSettings,
   EditorFontChoice,
   FlatHeading,
+  ParagraphIndentConfig,
   ProofreadWindowSelection,
   ProseMirrorIssueRange,
   RewriteResult,
@@ -25,6 +26,8 @@ import {
   htmlToMarkdown,
   markdownToHtml,
   mergeWindowIssues,
+  pickNextIssueIdAfterResolve,
+  remapIssuesAfterReplacement,
   sanitizeHtmlForEditor,
   selectEditPassWindow,
   selectLookbackWindow,
@@ -41,12 +44,19 @@ import {
   saveDocumentsToIndexedDb,
 } from './utils/novelStorage';
 import {
+  areIssueListsEqual,
   extractTextBlocks,
   extractTextWithPosMap,
   mapRawIssuesToWindowProseMirror,
   ProofreadDecorations,
   proofreadPluginKey,
 } from './extensions/proofreadPlugin';
+import { ParagraphIndent } from './extensions/paragraphIndent';
+import {
+  DEFAULT_PARAGRAPH_INDENT,
+  hasNonZeroIndent,
+  normalizeParagraphIndent,
+} from './utils/indentLogic';
 import { isTauriRuntime, proofreadText, rewriteText } from './services/aiService';
 import { TopBar } from './components/TopBar';
 import { FormatToolbar } from './components/FormatToolbar';
@@ -57,6 +67,7 @@ import { EditPassBar } from './components/EditPassBar';
 import { IssuePopover } from './components/IssuePopover';
 import { SettingsModal } from './components/SettingsModal';
 import { ExportSaveModal } from './components/ExportSaveModal';
+import { IndentationModal, type IndentApplyScope } from './components/IndentationModal';
 
 interface FileSystemWritableLike {
   write: (data: Blob) => Promise<void>;
@@ -209,6 +220,9 @@ export default function App() {
 
   const [linkBarOpen, setLinkBarOpen] = useState<boolean>(false);
   const [linkUrlInput, setLinkUrlInput] = useState<string>('');
+  const [indentModalOpen, setIndentModalOpen] = useState<boolean>(false);
+  const [activeParagraphIndent, setActiveParagraphIndent] =
+    useState<ParagraphIndentConfig>(DEFAULT_PARAGRAPH_INDENT);
 
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<'ai' | 'shortcuts' | 'desktop'>('ai');
@@ -225,6 +239,10 @@ export default function App() {
   documentsRef.current = documents;
   const proofreadEnabledRef = useRef(proofreadEnabled);
   proofreadEnabledRef.current = proofreadEnabled;
+  const proofreadStatusRef = useRef(proofreadStatus);
+  proofreadStatusRef.current = proofreadStatus;
+  const issuesRef = useRef(issues);
+  issuesRef.current = issues;
   const rewriteLoadingRef = useRef(rewriteLoading);
   rewriteLoadingRef.current = rewriteLoading;
   const aiSettingsRef = useRef(aiSettings);
@@ -242,6 +260,7 @@ export default function App() {
   const saveIndicatorTimerRef = useRef<number | null>(null);
   const proofreadReqIdRef = useRef<number>(0);
   const isSwitchingDocRef = useRef<boolean>(false);
+  const isApplyingIssueRef = useRef<boolean>(false);
   const idbHydratedRef = useRef<boolean>(false);
   const linkedFileHandlesRef = useRef<
     Map<string, { handle: FileSystemFileHandleLike; format: ExportFormat; name: string }>
@@ -308,6 +327,7 @@ export default function App() {
       TextAlign.configure({
         types: ['heading', 'paragraph'],
       }),
+      ParagraphIndent,
       Highlight,
       Placeholder.configure({
         placeholder: 'Begin writing... Use Heading 1, 2, and 3 to structure your outline.',
@@ -347,6 +367,46 @@ export default function App() {
       setActiveHeadingId(findActiveHeadingId(headings, ed.state.selection.from));
 
       if (!isSwitchingDocRef.current) {
+        // Invalidate any in-flight AI proofread response calculated on pre-edit offsets
+        if (proofreadStatusRef.current === 'checking') {
+          proofreadReqIdRef.current++;
+          setProofreadStatus('idle');
+        }
+
+        // Keep React issues & Edit Pass window coordinates locked in sync with ProseMirror's tr.mapping
+        if (!isApplyingIssueRef.current) {
+          const pluginState = proofreadPluginKey.getState(ed.state);
+          if (pluginState && !areIssueListsEqual(issuesRef.current, pluginState.issues)) {
+            issuesRef.current = pluginState.issues;
+            setIssues(pluginState.issues);
+            setSelectedIssueId((prevSelected) =>
+              prevSelected && pluginState.issues.some((i) => i.id === prevSelected)
+                ? prevSelected
+                : null
+            );
+          }
+          if (
+            pluginState &&
+            editPassActiveRef.current &&
+            editPassWindowRef.current &&
+            pluginState.activeWindowRanges.length > 0
+          ) {
+            const first = pluginState.activeWindowRanges[0];
+            const last = pluginState.activeWindowRanges[pluginState.activeWindowRanges.length - 1];
+            const cur = editPassWindowRef.current;
+            if (cur.pmFrom !== first.from || cur.pmTo !== last.to) {
+              const updatedWin: ProofreadWindowSelection = {
+                ...cur,
+                pmFrom: first.from,
+                pmTo: last.to,
+                blockRanges: pluginState.activeWindowRanges,
+              };
+              editPassWindowRef.current = updatedWin;
+              setEditPassWindow(updatedWin);
+            }
+          }
+        }
+
         const docId = activeDocIdRef.current;
         setDocuments((prev) =>
           prev.map((d) =>
@@ -358,6 +418,15 @@ export default function App() {
     onSelectionUpdate({ editor: ed }) {
       const { from, to } = ed.state.selection;
       setHasSelection(to > from);
+      const pAttrs = ed.getAttributes('paragraph');
+      setActiveParagraphIndent(
+        normalizeParagraphIndent({
+          leftIndent: pAttrs.leftIndent,
+          rightIndent: pAttrs.rightIndent,
+          specialType: pAttrs.specialIndentType,
+          specialIndent: pAttrs.specialIndent,
+        })
+      );
       const headings: FlatHeading[] = [];
       let idx = 0;
       ed.state.doc.descendants((node, pos) => {
@@ -454,12 +523,30 @@ export default function App() {
   // Push proofread decoration state (underlines + Edit Pass window rail) into ProseMirror
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
+    const desiredIssues = proofreadEnabled ? issues : [];
+    const desiredActiveId = proofreadEnabled ? selectedIssueId : null;
+    const desiredWindows =
+      proofreadEnabled && editPassActive && editPassWindow ? editPassWindow.blockRanges : [];
+
+    const current = proofreadPluginKey.getState(editor.state);
+    if (
+      current &&
+      current.enabled === proofreadEnabled &&
+      current.activeIssueId === desiredActiveId &&
+      areIssueListsEqual(current.issues, desiredIssues) &&
+      current.activeWindowRanges.length === desiredWindows.length &&
+      current.activeWindowRanges.every(
+        (r, idx) => r.from === desiredWindows[idx]?.from && r.to === desiredWindows[idx]?.to
+      )
+    ) {
+      return;
+    }
+
     const tr = editor.state.tr.setMeta(proofreadPluginKey, {
       enabled: proofreadEnabled,
-      issues: proofreadEnabled ? issues : [],
-      activeIssueId: proofreadEnabled ? selectedIssueId : null,
-      activeWindowRanges:
-        proofreadEnabled && editPassActive && editPassWindow ? editPassWindow.blockRanges : [],
+      issues: desiredIssues,
+      activeIssueId: desiredActiveId,
+      activeWindowRanges: desiredWindows,
     });
     editor.view.dispatch(tr);
   }, [editor, proofreadEnabled, issues, selectedIssueId, editPassActive, editPassWindow]);
@@ -492,7 +579,10 @@ export default function App() {
           windowSel.pmTo
         ).filter((item) => !dismissedKeysRef.current.has(`${item.original}::${item.suggestion}`));
 
-        setIssues((prev) => mergeWindowIssues(prev, mapped, windowSel.pmFrom, windowSel.pmTo));
+        const liveBase = proofreadPluginKey.getState(editor.state)?.issues ?? issuesRef.current;
+        const merged = mergeWindowIssues(liveBase, mapped, windowSel.pmFrom, windowSel.pmTo);
+        issuesRef.current = merged;
+        setIssues(merged);
         setProofreadStatus('idle');
       } catch (err) {
         if (reqId !== proofreadReqIdRef.current) return;
@@ -871,24 +961,112 @@ export default function App() {
     [triggerSavedIndicator]
   );
 
-  // Apply or ignore individual proofread issue
+  // Apply or ignore individual proofread issue with atomic offset remapping & exact slice verification
   const handleApplyIssue = (issue: ProseMirrorIssueRange) => {
-    if (!editor) return;
-    editor
-      .chain()
-      .focus()
-      .insertContentAt({ from: issue.pmFrom, to: issue.pmTo }, issue.suggestion)
-      .run();
-    const nextList = issues.filter((i) => i.id !== issue.id);
-    setIssues(nextList);
-    setSelectedIssueId(nextList[0]?.id ?? null);
+    if (!editor || editor.isDestroyed) return;
+
+    // Always resolve against the live ProseMirror plugin state so positions are never stale
+    const pluginBefore = proofreadPluginKey.getState(editor.state);
+    const liveList = pluginBefore?.issues ?? issuesRef.current;
+    const liveIssue = liveList.find((i) => i.id === issue.id) ?? issue;
+
+    const docSize = editor.state.doc.content.size;
+    const inBounds =
+      liveIssue.pmFrom >= 0 && liveIssue.pmTo > liveIssue.pmFrom && liveIssue.pmTo <= docSize;
+    const currentSlice = inBounds
+      ? editor.state.doc.textBetween(liveIssue.pmFrom, liveIssue.pmTo, '\n')
+      : null;
+
+    // Guard: never blind-splice into mismatched text
+    if (currentSlice !== liveIssue.original) {
+      const cleaned = liveList.filter((i) => i.id !== liveIssue.id);
+      issuesRef.current = cleaned;
+      setIssues(cleaned);
+      setSelectedIssueId(pickNextIssueIdAfterResolve(liveIssue.pmFrom, cleaned));
+      return;
+    }
+
+    // Cancel any stale in-flight proofread scan computed on pre-edit offsets
+    proofreadReqIdRef.current++;
+    if (proofreadStatusRef.current === 'checking') {
+      setProofreadStatus('idle');
+    }
+
+    isApplyingIssueRef.current = true;
+    try {
+      editor
+        .chain()
+        .focus()
+        .command(({ tr, dispatch }) => {
+          if (dispatch) {
+            tr.insertText(liveIssue.suggestion, liveIssue.pmFrom, liveIssue.pmTo);
+            dispatch(tr);
+          }
+          return true;
+        })
+        .run();
+    } finally {
+      isApplyingIssueRef.current = false;
+    }
+
+    // Remap every remaining issue accurately for the new text length and verify against live doc
+    const updatedDoc = editor.state.doc;
+    const updatedSize = updatedDoc.content.size;
+    const remappedList = remapIssuesAfterReplacement(
+      liveList,
+      liveIssue.id,
+      liveIssue.pmFrom,
+      liveIssue.pmTo,
+      liveIssue.suggestion.length,
+      (from, to) => {
+        if (from < 0 || to <= from || to > updatedSize) return '';
+        return updatedDoc.textBetween(from, to, '\n');
+      }
+    );
+
+    const nextSelectedId = pickNextIssueIdAfterResolve(liveIssue.pmFrom, remappedList);
+
+    // Sync Edit Pass window coordinates if active
+    const pluginAfter = proofreadPluginKey.getState(editor.state);
+    if (
+      pluginAfter &&
+      editPassActiveRef.current &&
+      editPassWindowRef.current &&
+      pluginAfter.activeWindowRanges.length > 0
+    ) {
+      const first = pluginAfter.activeWindowRanges[0];
+      const last = pluginAfter.activeWindowRanges[pluginAfter.activeWindowRanges.length - 1];
+      const updatedWin: ProofreadWindowSelection = {
+        ...editPassWindowRef.current,
+        pmFrom: first.from,
+        pmTo: last.to,
+        blockRanges: pluginAfter.activeWindowRanges,
+      };
+      editPassWindowRef.current = updatedWin;
+      setEditPassWindow(updatedWin);
+    }
+
+    // Update ProseMirror plugin and React state together so underlines jump instantaneously to exact words
+    issuesRef.current = remappedList;
+    const syncTr = editor.state.tr.setMeta(proofreadPluginKey, {
+      issues: remappedList,
+      activeIssueId: nextSelectedId,
+    });
+    editor.view.dispatch(syncTr);
+    setIssues(remappedList);
+    setSelectedIssueId(nextSelectedId);
   };
 
   const handleDismissIssue = (issue: ProseMirrorIssueRange) => {
     dismissedKeysRef.current.add(`${issue.original}::${issue.suggestion}`);
-    const nextList = issues.filter((i) => i.id !== issue.id);
+    const liveList =
+      (editor && !editor.isDestroyed
+        ? proofreadPluginKey.getState(editor.state)?.issues
+        : null) ?? issuesRef.current;
+    const nextList = liveList.filter((i) => i.id !== issue.id);
+    issuesRef.current = nextList;
     setIssues(nextList);
-    setSelectedIssueId(nextList[0]?.id ?? null);
+    setSelectedIssueId(pickNextIssueIdAfterResolve(issue.pmFrom, nextList));
   };
 
   // Gated AI Rewrite Studio execution
@@ -1049,6 +1227,32 @@ export default function App() {
     setLinkBarOpen(false);
   };
 
+  // Custom Google Docs-style paragraph indentation (Left, Right, First-line, Hanging)
+  const handleOpenIndentModal = () => {
+    if (editor) {
+      const pAttrs = editor.getAttributes('paragraph');
+      setActiveParagraphIndent(
+        normalizeParagraphIndent({
+          leftIndent: pAttrs.leftIndent,
+          rightIndent: pAttrs.rightIndent,
+          specialType: pAttrs.specialIndentType,
+          specialIndent: pAttrs.specialIndent,
+        })
+      );
+    }
+    setIndentModalOpen(true);
+  };
+
+  const handleApplyIndent = (config: ParagraphIndentConfig, scope: IndentApplyScope) => {
+    if (!editor) return;
+    if (scope === 'all') {
+      editor.chain().focus().applyIndentToAllParagraphs(config).run();
+    } else {
+      editor.chain().focus().setParagraphIndent(config).run();
+    }
+    setActiveParagraphIndent(normalizeParagraphIndent(config));
+  };
+
   // Outline navigation
   const handleJumpToHeading = (pos: number, id: string) => {
     if (!editor) return;
@@ -1075,6 +1279,7 @@ export default function App() {
           setSelectedIssueId(null);
           if (settingsOpen) setSettingsOpen(false);
           if (exportModalOpen) setExportModalOpen(false);
+          if (indentModalOpen) setIndentModalOpen(false);
         }
         return;
       }
@@ -1122,7 +1327,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editor, settingsOpen, exportModalOpen, handleToggleEditPass, handleSaveDocument]);
+  }, [editor, settingsOpen, exportModalOpen, indentModalOpen, handleToggleEditPass, handleSaveDocument]);
 
   const outlineTree = useMemo(() => buildOutlineTree(flatHeadings), [flatHeadings]);
   const metrics = useMemo(() => computeMetrics(plainText), [plainText]);
@@ -1202,6 +1407,7 @@ export default function App() {
           editPassActive={editPassActive}
           rewriteAllowed={rewriteAllowed}
           findOpen={findOpen}
+          hasCustomIndent={hasNonZeroIndent(activeParagraphIndent)}
           onChangeTheme={setTheme}
           onChangeFont={setFontChoice}
           onTogglePrintLayout={() => setPrintLayout((p) => !p)}
@@ -1219,6 +1425,7 @@ export default function App() {
           }}
           onToggleFind={() => setFindOpen((f) => !f)}
           onRequestInsertLink={handleRequestInsertLink}
+          onOpenIndentModal={handleOpenIndentModal}
         />
       )}
 
@@ -1523,6 +1730,15 @@ export default function App() {
             setSelectedIssueId(issues[0].id);
           }
         }}
+      />
+
+      {/* Google Docs-Style Indentation Options Dialog */}
+      <IndentationModal
+        isOpen={indentModalOpen}
+        initialConfig={activeParagraphIndent}
+        hasTextSelection={hasSelection}
+        onApply={handleApplyIndent}
+        onClose={() => setIndentModalOpen(false)}
       />
 
       {/* Save As & Multi-Format Export Modal (DOCX, ODT, PDF, EPUB, MD) */}

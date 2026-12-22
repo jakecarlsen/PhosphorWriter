@@ -4,6 +4,19 @@ export type AiProvider = 'cloud' | 'ollama';
 
 export type EditorFontChoice = 'mono' | 'sans' | 'serif';
 
+export type SpecialIndentType = 'none' | 'first-line' | 'hanging';
+
+export interface ParagraphIndentConfig {
+  /** Left paragraph indent in inches (0 to 4) */
+  leftIndent: number;
+  /** Right paragraph indent in inches (0 to 4) */
+  rightIndent: number;
+  /** Special first-line or hanging indent mode */
+  specialType: SpecialIndentType;
+  /** Special indent amount in inches (e.g. 0.5) */
+  specialIndent: number;
+}
+
 export interface WriterDocument {
   id: string;
   title: string;

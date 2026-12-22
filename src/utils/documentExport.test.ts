@@ -11,6 +11,10 @@ import {
   parseOdtBytesToHtml,
   sanitizeFilename,
 } from './documentExport';
+import {
+  buildIndentInlineStyle,
+  parseIndentFromHtmlAttrs,
+} from './indentLogic';
 
 const SAMPLE_HTML = `
 <h1>Chapter One: The Signal</h1>
@@ -26,6 +30,12 @@ const SAMPLE_HTML = `
 <p>The snow fell steadily across the runway.</p>
 `;
 
+const INDENTED_HTML = `
+<h1>Chapter One</h1>
+<p data-special-indent-type="first-line" data-special-indent="0.5" style="text-indent: 0.5in">The rain drummed steadily against the amber skylight as she opened the ledger and began the final chapter of the manuscript.</p>
+<p data-left-indent="0.25" data-right-indent="0.25" data-special-indent-type="hanging" data-special-indent="0.5" style="margin-left: 0.75in; margin-right: 0.25in; text-indent: -0.5in">Carlsen, J. (2026). Notes on Deep-Space Continuity and Manuscript Formatting. Orbital Press.</p>
+`;
+
 test('parseHtmlToBlocks preserves headings, bold/italic runs, lists, quotes, and rules', () => {
   const blocks = parseHtmlToBlocks(SAMPLE_HTML);
   assert.equal(blocks[0].type, 'heading');
@@ -35,6 +45,32 @@ test('parseHtmlToBlocks preserves headings, bold/italic runs, lists, quotes, and
   assert.ok(blocks.some((b) => b.type === 'list-item'));
   assert.ok(blocks.some((b) => b.type === 'blockquote'));
   assert.ok(blocks.some((b) => b.type === 'hr'));
+});
+
+test('buildIndentInlineStyle and parseIndentFromHtmlAttrs handle first-line, hanging, and left/right indents', () => {
+  const firstLineStyle = buildIndentInlineStyle({
+    leftIndent: 0,
+    rightIndent: 0,
+    specialType: 'first-line',
+    specialIndent: 0.5,
+  });
+  assert.equal(firstLineStyle, 'text-indent: 0.5in');
+
+  const hangingStyle = buildIndentInlineStyle({
+    leftIndent: 0.25,
+    rightIndent: 0.5,
+    specialType: 'hanging',
+    specialIndent: 0.5,
+  });
+  assert.equal(hangingStyle, 'margin-left: 0.75in; margin-right: 0.5in; text-indent: -0.5in');
+
+  const parsedFromCss = parseIndentFromHtmlAttrs(`style="${hangingStyle}"`);
+  assert.deepEqual(parsedFromCss, {
+    leftIndent: 0.25,
+    rightIndent: 0.5,
+    specialType: 'hanging',
+    specialIndent: 0.5,
+  });
 });
 
 test('buildDocxBytes creates a valid Word OOXML archive that round-trips via parseDocxBytesToHtml', async () => {
@@ -53,6 +89,38 @@ test('buildDocxBytes creates a valid Word OOXML archive that round-trips via par
   const restoredHtml = await parseDocxBytesToHtml(bytes);
   assert.ok(restoredHtml.includes('<h1>Chapter One: The Signal</h1>'));
   assert.ok(restoredHtml.includes('<strong>amber terminal</strong>'));
+});
+
+test('custom paragraph indentation exports to DOCX, ODT, EPUB, and PDF and round-trips in DOCX', async () => {
+  // 1. Word DOCX (0.5 in = 720 twips)
+  const docxBytes = await buildDocxBytes('Indented Novel', INDENTED_HTML);
+  const docxZip = await JSZip.loadAsync(docxBytes);
+  const docxXml = await docxZip.file('word/document.xml')!.async('string');
+  assert.ok(docxXml.includes('w:firstLine="720"'), 'Expected 0.5in first-line indent (720 twips) in DOCX');
+  assert.ok(docxXml.includes('w:hanging="720"'), 'Expected 0.5in hanging indent (720 twips) in DOCX');
+
+  const roundTripped = await parseDocxBytesToHtml(docxBytes);
+  assert.ok(roundTripped.includes('data-special-indent-type="first-line"'));
+  assert.ok(roundTripped.includes('data-special-indent="0.5"'));
+  assert.ok(roundTripped.includes('data-special-indent-type="hanging"'));
+
+  // 2. LibreOffice ODT
+  const odtBytes = await buildOdtBytes('Indented Novel', INDENTED_HTML);
+  const odtZip = await JSZip.loadAsync(odtBytes);
+  const odtXml = await odtZip.file('content.xml')!.async('string');
+  assert.ok(odtXml.includes('fo:text-indent="0.5in"'), 'Expected 0.5in text-indent in ODT');
+  assert.ok(odtXml.includes('fo:text-indent="-0.5in"'), 'Expected -0.5in hanging text-indent in ODT');
+
+  // 3. EPUB 3.0
+  const epubBytes = await buildEpubBytes('Indented Novel', INDENTED_HTML);
+  const epubZip = await JSZip.loadAsync(epubBytes);
+  const chapterXhtml = await epubZip.file('OEBPS/chapter-1.xhtml')!.async('string');
+  assert.ok(chapterXhtml.includes('text-indent: 0.5in'), 'Expected 0.5in text-indent in EPUB');
+
+  // 4. PDF
+  const pdfBytes = buildPdfBytes('Indented Novel', INDENTED_HTML);
+  assert.equal(new TextDecoder().decode(pdfBytes.slice(0, 5)), '%PDF-');
+  assert.ok(pdfBytes.byteLength > 800);
 });
 
 test('buildOdtBytes creates a valid LibreOffice OpenDocument archive that round-trips via parseOdtBytesToHtml', async () => {
