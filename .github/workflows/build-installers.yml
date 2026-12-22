@@ -6,13 +6,13 @@ on:
       runner:
         description: 'GitHub macOS runner (switch runner if GitHub has a queue/outage — all options build native M3 Apple Silicon)'
         required: true
-        default: 'macos-15'
+        default: 'macos-latest'
         type: choice
         options:
-          - macos-15
-          - macos-15-intel
-          - macos-14
           - macos-latest
+          - macos-15
+          - macos-14
+          - macos-15-intel
       include_linux:
         description: 'Also build Fedora Linux RPM & AppImage'
         required: false
@@ -28,7 +28,7 @@ permissions:
 jobs:
   build-macos:
     name: macOS Apple Silicon (.dmg)
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
 
     steps:
       - name: Checkout repository
