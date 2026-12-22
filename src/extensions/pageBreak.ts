@@ -69,7 +69,11 @@ export const PageBreak = Node.create({
         role: 'separator',
         'aria-label': 'Manual page break',
       }),
-      ['span', { class: 'pw-page-break-label' }, 'Page Break'],
+      [
+        'span',
+        { class: 'pw-page-break-bar' },
+        ['span', { class: 'pw-page-break-label' }, 'Page Break'],
+      ],
     ];
   },
 

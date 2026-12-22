@@ -9,6 +9,9 @@ export interface SaveFeedbackNotice {
 
 interface StatusBarProps {
   metrics: DocumentMetrics;
+  currentPage: number;
+  totalPages: number;
+  pageSetupSummary: string;
   activeSectionTitle: string | null;
   linkedFileName?: string | null;
   hasDirectDiskLink?: boolean;
@@ -20,12 +23,18 @@ interface StatusBarProps {
   provider: AiProvider;
   activeModel: string;
   windowLabel: string | null;
+  openCommentCount: number;
+  onOpenPageSetup: () => void;
+  onOpenComments: () => void;
   onRunProofreadNow: () => void;
   onOpenFirstIssue: () => void;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
   metrics,
+  currentPage,
+  totalPages,
+  pageSetupSummary,
   activeSectionTitle,
   linkedFileName,
   hasDirectDiskLink = false,
@@ -37,9 +46,17 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   provider,
   activeModel,
   windowLabel,
+  openCommentCount,
+  onOpenPageSetup,
+  onOpenComments,
   onRunProofreadNow,
   onOpenFirstIssue,
 }) => {
+  const safeTotal = Math.max(1, totalPages);
+  const safeCurrent = Math.max(1, Math.min(safeTotal, currentPage));
+  const pageCountLabel =
+    safeTotal > 1 ? `Page ${safeCurrent} of ${safeTotal}` : '1 page';
+
   return (
     <footer
       aria-label="Document metrics"
@@ -51,7 +68,18 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       }}
     >
       {/* Left: Tabular writing metrics (clean unboxed text with typographic separators) */}
-      <div className="flex items-center gap-2.5 font-mono tabular-nums whitespace-nowrap shrink-0">
+      <div className="flex items-center gap-2 font-mono tabular-nums whitespace-nowrap shrink-0">
+        <button
+          type="button"
+          onClick={onOpenPageSetup}
+          aria-label={`Page count: ${pageCountLabel}. Open Page Setup`}
+          title={`${pageCountLabel} · ${pageSetupSummary} — click to adjust paper size & margins`}
+          className="cursor-pointer hover:underline underline-offset-2 focus-visible:outline-2"
+          style={{ color: 'var(--text-primary)', outlineColor: 'var(--accent)' }}
+        >
+          {pageCountLabel}
+        </button>
+        <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>·</span>
         <span>{metrics.words.toLocaleString()} words</span>
         <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>·</span>
         <span>{metrics.lines.toLocaleString()} lines</span>
@@ -67,6 +95,20 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         <span className="hidden md:inline">
           {metrics.readingTimeMinutes === 0 ? '< 1 min read' : `${metrics.readingTimeMinutes} min read`}
         </span>
+        {openCommentCount > 0 && (
+          <>
+            <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>·</span>
+            <button
+              type="button"
+              onClick={onOpenComments}
+              aria-label={`Open notes panel (${openCommentCount} open)`}
+              className="cursor-pointer hover:underline underline-offset-2 focus-visible:outline-2"
+              style={{ color: 'var(--accent)', outlineColor: 'var(--accent)' }}
+            >
+              {openCommentCount} {openCommentCount === 1 ? 'note' : 'notes'}
+            </button>
+          </>
+        )}
         {saveFeedback ? (
           <>
             <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>·</span>

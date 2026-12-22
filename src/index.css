@@ -26,6 +26,16 @@
   --font-display: "IBM Plex Mono", ui-monospace, monospace;
   --sheet-shadow: 0 0 0 1px rgba(255, 184, 48, 0.16), 0 12px 40px rgba(0, 0, 0, 0.55);
   --phosphor-glow: 0 0 1px rgba(255, 184, 48, 0.35);
+  --comment-idea: #38bdf8;
+  --comment-idea-soft: rgba(56, 189, 248, 0.14);
+  --comment-revision: #fbbf24;
+  --comment-revision-soft: rgba(251, 191, 36, 0.16);
+  --comment-research: #34d399;
+  --comment-research-soft: rgba(52, 211, 153, 0.14);
+  --comment-continuity: #c084fc;
+  --comment-continuity-soft: rgba(192, 132, 252, 0.15);
+  --comment-question: #fb7185;
+  --comment-question-soft: rgba(251, 113, 133, 0.15);
 }
 
 /* Authentic 1984 P3 Amber Phosphor CRT Monitor Theme (IBM 3270 / Wyse WY-50 / Zenith ZVM-122) */
@@ -62,6 +72,17 @@
   --phosphor-heading-glow:
     0 0 2px rgba(255, 214, 92, 0.84),
     0 0 11px rgba(255, 146, 0, 0.42);
+  /* CRT 84 stays strictly monochrome P3 amber phosphor; categories differentiate via luminance, line patterns, and terminal sigils */
+  --comment-idea: #ffb000;
+  --comment-idea-soft: rgba(255, 176, 0, 0.12);
+  --comment-revision: #ffd24c;
+  --comment-revision-soft: rgba(255, 210, 76, 0.16);
+  --comment-research: #e29914;
+  --comment-research-soft: rgba(226, 153, 20, 0.14);
+  --comment-continuity: #ffc436;
+  --comment-continuity-soft: rgba(255, 196, 54, 0.14);
+  --comment-question: #ffd24c;
+  --comment-question-soft: rgba(255, 176, 0, 0.26);
 }
 
 [data-theme="amber84"][data-crt-bloom="false"] {
@@ -94,6 +115,16 @@
   --font-display: "Bricolage Grotesque", "Plus Jakarta Sans", sans-serif;
   --sheet-shadow: 0 0 0 1px rgba(0, 229, 255, 0.14), 0 16px 44px rgba(0, 0, 0, 0.6);
   --phosphor-glow: none;
+  --comment-idea: #38bdf8;
+  --comment-idea-soft: rgba(56, 189, 248, 0.14);
+  --comment-revision: #fbbf24;
+  --comment-revision-soft: rgba(251, 191, 36, 0.15);
+  --comment-research: #34d399;
+  --comment-research-soft: rgba(52, 211, 153, 0.14);
+  --comment-continuity: #c084fc;
+  --comment-continuity-soft: rgba(192, 132, 252, 0.16);
+  --comment-question: #fb7185;
+  --comment-question-soft: rgba(251, 113, 133, 0.16);
 }
 
 [data-theme="light"] {
@@ -121,6 +152,16 @@
   --font-display: "Bricolage Grotesque", "Plus Jakarta Sans", sans-serif;
   --sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 12px 32px rgba(24, 24, 27, 0.07);
   --phosphor-glow: none;
+  --comment-idea: #0284c7;
+  --comment-idea-soft: rgba(2, 132, 199, 0.12);
+  --comment-revision: #b45309;
+  --comment-revision-soft: rgba(217, 119, 6, 0.14);
+  --comment-research: #047857;
+  --comment-research-soft: rgba(5, 150, 105, 0.12);
+  --comment-continuity: #6d28d9;
+  --comment-continuity-soft: rgba(124, 58, 237, 0.12);
+  --comment-question: #be123c;
+  --comment-question-soft: rgba(225, 29, 72, 0.12);
 }
 
 html,
@@ -584,11 +625,168 @@ body,
   transition: background-color 180ms ease, border-color 180ms ease;
 }
 
+/* Inline Author Comment Anchors (Color-Coded in Light/Cyber/Amber + Monochrome Clues in CRT 84) */
+.pw-editor-content .pw-comment-span {
+  cursor: pointer;
+  border-radius: 2px;
+  padding: 0 1px;
+  transition: background-color 140ms ease, outline-color 140ms ease;
+}
+
+.pw-editor-content .pw-comment-cat-idea {
+  background-color: var(--comment-idea-soft);
+  border-bottom: 1.5px solid var(--comment-idea);
+}
+
+.pw-editor-content .pw-comment-cat-revision {
+  background-color: var(--comment-revision-soft);
+  border-bottom: 1.5px solid var(--comment-revision);
+}
+
+.pw-editor-content .pw-comment-cat-research {
+  background-color: var(--comment-research-soft);
+  border-bottom: 1.5px solid var(--comment-research);
+}
+
+.pw-editor-content .pw-comment-cat-continuity {
+  background-color: var(--comment-continuity-soft);
+  border-bottom: 1.5px solid var(--comment-continuity);
+}
+
+.pw-editor-content .pw-comment-cat-question {
+  background-color: var(--comment-question-soft);
+  border-bottom: 1.5px solid var(--comment-question);
+}
+
+.pw-editor-content .pw-comment-span.pw-comment-resolved {
+  background-color: transparent;
+  border-bottom-style: dotted;
+  opacity: 0.72;
+}
+
+.pw-editor-content .pw-comment-span.pw-comment-active {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Subtle numbered superscript badge in standard themes on hover or when active */
+.pw-editor-content .pw-comment-span.pw-comment-tail::after {
+  content: attr(data-comment-ref);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 0.65em;
+  font-weight: 600;
+  vertical-align: super;
+  margin-left: 2px;
+  letter-spacing: 0.02em;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.pw-editor-content .pw-comment-cat-idea.pw-comment-tail::after {
+  color: var(--comment-idea);
+}
+.pw-editor-content .pw-comment-cat-revision.pw-comment-tail::after {
+  color: var(--comment-revision);
+}
+.pw-editor-content .pw-comment-cat-research.pw-comment-tail::after {
+  color: var(--comment-research);
+}
+.pw-editor-content .pw-comment-cat-continuity.pw-comment-tail::after {
+  color: var(--comment-continuity);
+}
+.pw-editor-content .pw-comment-cat-question.pw-comment-tail::after {
+  color: var(--comment-question);
+}
+
+.pw-editor-content .pw-comment-span.pw-comment-resolved.pw-comment-tail::after {
+  opacity: 0.45;
+}
+
+/* Authentic 1984 Monochrome P3 Amber CRT Visual Clues:
+   Distinct line geometry (solid, double, dotted, dashed, reverse-video) + crisp bracketed terminal codes */
+[data-theme="amber84"] .pw-editor-content .pw-comment-span {
+  border-radius: 0px;
+}
+
+[data-theme="amber84"] .pw-editor-content .pw-comment-cat-idea {
+  background-color: rgba(255, 176, 0, 0.08);
+  border-bottom: 1px solid #ffb000;
+}
+
+[data-theme="amber84"] .pw-editor-content .pw-comment-cat-revision {
+  background-color: rgba(255, 176, 0, 0.12);
+  border-bottom: 3px double #ffd24c;
+}
+
+[data-theme="amber84"] .pw-editor-content .pw-comment-cat-research {
+  background-color: rgba(255, 176, 0, 0.08);
+  border-bottom: 2px dotted #ffb000;
+}
+
+[data-theme="amber84"] .pw-editor-content .pw-comment-cat-continuity {
+  background-color: rgba(255, 176, 0, 0.1);
+  border-bottom: 1.5px dashed #ffd24c;
+}
+
+[data-theme="amber84"] .pw-editor-content .pw-comment-cat-question {
+  background-color: #ffb000;
+  color: #050300;
+  text-shadow: none;
+  border-bottom: 1px solid #ffd24c;
+  padding: 0 2px;
+}
+
+[data-theme="amber84"] .pw-editor-content .pw-comment-cat-question.pw-comment-resolved {
+  background-color: transparent;
+  color: inherit;
+  border-bottom: 1px dotted #8a5600;
+}
+
+[data-theme="amber84"] .pw-editor-content .pw-comment-span.pw-comment-tail::after {
+  color: #ffd24c;
+  opacity: 0.96;
+  text-shadow: var(--phosphor-glow);
+}
+
+[data-theme="amber84"] .pw-editor-content .pw-comment-cat-question.pw-comment-tail::after {
+  color: #050300;
+  text-shadow: none;
+}
+
+[data-theme="amber84"] .pw-editor-content .pw-comment-cat-question.pw-comment-resolved.pw-comment-tail::after {
+  color: #b87a08;
+}
+
+/* CRT 84 Category Card Frame Patterns in Notes Sidebar */
+[data-theme="amber84"] .pw-comment-card-idea {
+  border-style: solid !important;
+}
+[data-theme="amber84"] .pw-comment-card-revision {
+  border-style: double !important;
+  border-width: 3px !important;
+}
+[data-theme="amber84"] .pw-comment-card-research {
+  border-style: dotted !important;
+}
+[data-theme="amber84"] .pw-comment-card-continuity {
+  border-style: dashed !important;
+}
+[data-theme="amber84"] .pw-comment-card-question {
+  border-style: solid !important;
+  border-color: #ffd24c !important;
+}
+
+/* Print-only Comment Callouts & Appendix are completely invisible on screen */
+.pw-print-inline-comment-group,
+.pw-print-comments-appendix {
+  display: none;
+}
+
 /* Paginated Page View Layout (Dimensions & margins driven dynamically by Page Setup) */
 .pw-print-sheet {
   width: 100%;
   max-width: var(--page-width, 816px);
-  min-height: var(--page-min-height, 1056px);
+  min-height: var(--sheet-total-min-height, var(--page-min-height, 1056px));
   margin: 0.75rem auto 2rem;
   padding: var(--page-pad-top, 96px) var(--page-pad-right, 96px) var(--page-pad-bottom, 96px)
     var(--page-pad-left, 96px);
@@ -606,9 +804,7 @@ body,
 
 /* Manual Page Break — Pageless View: Crisp Dotted Horizontal Divider */
 .pw-editor-content .pw-page-break {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
+  display: block;
   margin: 1.5rem 0;
   padding: 0.25rem 0;
   user-select: none;
@@ -616,8 +812,15 @@ body,
   position: relative;
 }
 
-.pw-editor-content .pw-page-break::before,
-.pw-editor-content .pw-page-break::after {
+.pw-editor-content .pw-page-break-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.pw-editor-content .pw-page-break-bar::before,
+.pw-editor-content .pw-page-break-bar::after {
   content: "";
   flex: 1;
   height: 0;
@@ -625,7 +828,8 @@ body,
   transition: border-color 140ms ease;
 }
 
-.pw-editor-content .pw-page-break-label {
+.pw-editor-content .pw-page-break-label,
+.pw-page-gap-label {
   font-family: var(--font-mono);
   font-size: 0.6875rem;
   font-weight: 500;
@@ -637,10 +841,10 @@ body,
   transition: color 140ms ease, background-color 140ms ease;
 }
 
-.pw-editor-content .pw-page-break:hover::before,
-.pw-editor-content .pw-page-break:hover::after,
-.pw-editor-content .pw-page-break.ProseMirror-selectednode::before,
-.pw-editor-content .pw-page-break.ProseMirror-selectednode::after {
+.pw-editor-content .pw-page-break:hover .pw-page-break-bar::before,
+.pw-editor-content .pw-page-break:hover .pw-page-break-bar::after,
+.pw-editor-content .pw-page-break.ProseMirror-selectednode .pw-page-break-bar::before,
+.pw-editor-content .pw-page-break.ProseMirror-selectednode .pw-page-break-bar::after {
   border-top-color: var(--accent);
 }
 
@@ -650,13 +854,34 @@ body,
   background-color: var(--accent-soft);
 }
 
-/* Manual Page Break — Paged View: Full-Bleed Physical Sheet Split */
+/* Manual & Automatic Page Breaks — Paged View: True Margin-Respecting Physical Sheet Split */
 .pw-print-sheet .pw-editor-content .pw-page-break {
-  margin: 2rem calc(-1 * var(--page-pad-right, 96px) - 1px) 2rem
-    calc(-1 * var(--page-pad-left, 96px) - 1px);
-  height: 30px;
-  padding: 0 1rem;
+  margin: 0 calc(-1 * var(--page-pad-right, 96px)) 0 calc(-1 * var(--page-pad-left, 96px));
+  padding-top: var(--pw-pb-before, var(--page-pad-bottom, 96px));
+  padding-bottom: var(--pw-pb-after, var(--page-pad-top, 96px));
+  padding-left: 0;
+  padding-right: 0;
+  box-sizing: border-box;
+}
+
+.pw-print-sheet .pw-editor-content .pw-auto-page-break-spacer {
+  display: block;
+  margin: 0 calc(-1 * var(--page-pad-right, 96px)) 0 calc(-1 * var(--page-pad-left, 96px));
+  box-sizing: border-box;
+  user-select: none;
+  pointer-events: none;
+}
+
+.pw-print-sheet .pw-editor-content .pw-page-break-bar,
+.pw-print-sheet .pw-editor-content .pw-page-gap-bar {
+  display: flex;
+  align-items: center;
   justify-content: center;
+  height: 28px;
+  width: auto;
+  margin-left: -1px;
+  margin-right: -1px;
+  padding: 0 1rem;
   background-color: var(--bg-canvas);
   border-top: 1px solid var(--border-strong);
   border-bottom: 1px solid var(--border-strong);
@@ -665,43 +890,18 @@ body,
   box-shadow:
     inset 0 6px 10px -8px rgba(0, 0, 0, 0.4),
     inset 0 -6px 10px -8px rgba(0, 0, 0, 0.3);
+  box-sizing: border-box;
 }
 
-.pw-print-sheet .pw-editor-content .pw-page-break::before,
-.pw-print-sheet .pw-editor-content .pw-page-break::after {
+.pw-print-sheet .pw-editor-content .pw-page-break-bar::before,
+.pw-print-sheet .pw-editor-content .pw-page-break-bar::after {
   display: none;
 }
 
-.pw-print-sheet .pw-editor-content .pw-page-break:hover,
-.pw-print-sheet .pw-editor-content .pw-page-break.ProseMirror-selectednode {
+.pw-print-sheet .pw-editor-content .pw-page-break:hover .pw-page-break-bar,
+.pw-print-sheet .pw-editor-content .pw-page-break.ProseMirror-selectednode .pw-page-break-bar {
   border-top-color: var(--accent);
   border-bottom-color: var(--accent);
-}
-
-/* Automatic Overflow Page Break Overlay (Paged View Only) */
-.pw-auto-page-break {
-  position: absolute;
-  left: calc(-1 * var(--page-pad-left, 96px));
-  right: calc(-1 * var(--page-pad-right, 96px));
-  height: 0;
-  border-top: 1px dashed var(--border-strong);
-  pointer-events: none;
-  z-index: 3;
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-}
-
-.pw-auto-page-break-label {
-  margin-right: 0.75rem;
-  padding: 0.0625rem 0.45rem;
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  line-height: 1.25;
-  color: var(--text-muted);
-  background-color: var(--bg-sheet);
-  border: 1px solid var(--border-subtle);
-  border-radius: 3px;
 }
 
 @media (max-width: 768px) {
@@ -711,14 +911,10 @@ body,
     min-height: 540px !important;
   }
 
-  .pw-print-sheet .pw-editor-content .pw-page-break {
-    margin-left: calc(-1.25rem - 1px);
-    margin-right: calc(-1.25rem - 1px);
-  }
-
-  .pw-auto-page-break {
-    left: -1.25rem;
-    right: -1.25rem;
+  .pw-print-sheet .pw-editor-content .pw-page-break,
+  .pw-print-sheet .pw-editor-content .pw-auto-page-break-spacer {
+    margin-left: -1.25rem;
+    margin-right: -1.25rem;
   }
 }
 
@@ -750,7 +946,7 @@ body,
 
   .no-print,
   .pw-crt-glass-overlay,
-  .pw-auto-page-break {
+  .pw-auto-page-break-spacer {
     display: none !important;
   }
 
@@ -790,8 +986,7 @@ body,
     overflow: hidden !important;
   }
 
-  .pw-editor-content .pw-page-break::before,
-  .pw-editor-content .pw-page-break::after,
+  .pw-editor-content .pw-page-break-bar,
   .pw-editor-content .pw-page-break-label {
     display: none !important;
   }
@@ -840,6 +1035,144 @@ body,
     border-left: none !important;
     padding-left: 0 !important;
     margin-left: 0 !important;
+  }
+
+  /* Clean Manuscript Print (default): hide all comment highlights & markers */
+  .pw-editor-content .pw-comment-span {
+    background: transparent !important;
+    border-bottom: none !important;
+    outline: none !important;
+    color: inherit !important;
+    padding: 0 !important;
+    opacity: 1 !important;
+  }
+
+  .pw-editor-content .pw-comment-span.pw-comment-tail::after {
+    display: none !important;
+  }
+
+  /* Print With Comments (Inline Callouts OR Endnotes): show crisp numbered anchor markers */
+  [data-print-comments="inline"] .pw-editor-content .pw-comment-span.pw-comment-printable,
+  [data-print-comments="endnotes"] .pw-editor-content .pw-comment-span.pw-comment-printable {
+    background: #f4f4f5 !important;
+    border-bottom: 1px solid #52525b !important;
+    padding: 0 1px !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  [data-print-comments="inline"] .pw-editor-content .pw-comment-span.pw-comment-printable.pw-comment-tail::after,
+  [data-print-comments="endnotes"] .pw-editor-content .pw-comment-span.pw-comment-printable.pw-comment-tail::after {
+    display: inline !important;
+    color: #18181b !important;
+    font-size: 7.5pt !important;
+    font-weight: 700 !important;
+    opacity: 1 !important;
+    text-shadow: none !important;
+  }
+
+  /* Inline Comment Callout Boxes printed right under each commented paragraph */
+  [data-print-comments="inline"] .pw-print-inline-comment-group {
+    display: block !important;
+    margin: 0.45rem 0 0.9rem 0 !important;
+    padding: 0 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  [data-print-comments="inline"] .pw-print-inline-comment {
+    border: 1px solid #71717a !important;
+    background: #fafafa !important;
+    padding: 6pt 9pt !important;
+    margin-bottom: 5pt !important;
+    color: #18181b !important;
+    font-family: "Plus Jakarta Sans", -apple-system, sans-serif !important;
+    font-size: 9pt !important;
+    line-height: 1.45 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  [data-print-comments="inline"] .pw-print-inline-comment-head {
+    font-family: "IBM Plex Mono", ui-monospace, monospace !important;
+    font-size: 8pt !important;
+    font-weight: 700 !important;
+    color: #18181b !important;
+    margin-bottom: 2pt !important;
+  }
+
+  [data-print-comments="inline"] .pw-print-inline-comment-quote {
+    font-style: italic !important;
+    color: #52525b !important;
+    font-size: 8.5pt !important;
+    margin-bottom: 3pt !important;
+  }
+
+  [data-print-comments="inline"] .pw-print-inline-comment-body {
+    color: #09090b !important;
+    white-space: pre-wrap !important;
+  }
+
+  /* Dedicated Author Notes & Comments Appendix (Endnotes mode, or general unanchored notes in Inline mode) */
+  [data-print-comments="endnotes"] .pw-print-comments-appendix,
+  [data-print-comments="inline"] .pw-print-comments-appendix[data-has-unanchored="true"] {
+    display: block !important;
+    break-before: page !important;
+    page-break-before: always !important;
+    padding-top: 4pt !important;
+    color: #000000 !important;
+    font-family: "Plus Jakarta Sans", -apple-system, sans-serif !important;
+  }
+
+  .pw-print-comments-appendix-title {
+    font-size: 14pt !important;
+    font-weight: 700 !important;
+    color: #000000 !important;
+    border-bottom: 1.5px solid #27272a !important;
+    padding-bottom: 6pt !important;
+    margin: 0 0 10pt 0 !important;
+  }
+
+  .pw-print-comments-appendix-subtitle {
+    font-family: "IBM Plex Mono", ui-monospace, monospace !important;
+    font-size: 8.5pt !important;
+    color: #52525b !important;
+    margin: 0 0 14pt 0 !important;
+  }
+
+  .pw-print-comments-appendix-item {
+    border: 1px solid #a1a1aa !important;
+    background: #fafafa !important;
+    padding: 8pt 10pt !important;
+    margin-bottom: 8pt !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .pw-print-comments-appendix-meta {
+    font-family: "IBM Plex Mono", ui-monospace, monospace !important;
+    font-size: 8.5pt !important;
+    font-weight: 700 !important;
+    color: #18181b !important;
+    margin-bottom: 3pt !important;
+  }
+
+  .pw-print-comments-appendix-quote {
+    font-style: italic !important;
+    font-size: 9pt !important;
+    color: #52525b !important;
+    margin-bottom: 4pt !important;
+  }
+
+  .pw-print-comments-appendix-body {
+    font-size: 9.5pt !important;
+    line-height: 1.5 !important;
+    color: #09090b !important;
+    white-space: pre-wrap !important;
   }
 }
 

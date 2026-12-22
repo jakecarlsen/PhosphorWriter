@@ -14,6 +14,8 @@ import {
   List,
   ListOrdered,
   Maximize2,
+  MessageSquarePlus,
+  MessageSquareText,
   Minimize2,
   Minus,
   Quote,
@@ -41,6 +43,8 @@ interface FormatToolbarProps {
   editPassActive: boolean;
   rewriteAllowed: boolean;
   findOpen: boolean;
+  commentsOpen: boolean;
+  openCommentCount: number;
   hasCustomIndent: boolean;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeFont: (font: EditorFontChoice) => void;
@@ -51,6 +55,8 @@ interface FormatToolbarProps {
   onToggleEditPass: () => void;
   onToggleRewriteAllowed: () => void;
   onToggleFind: () => void;
+  onAddComment: () => void;
+  onToggleComments: () => void;
   onInsertPageBreak: () => void;
   onRequestInsertLink: () => void;
   onOpenInsertImage: () => void;
@@ -111,6 +117,8 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   editPassActive,
   rewriteAllowed,
   findOpen,
+  commentsOpen,
+  openCommentCount,
   hasCustomIndent,
   onChangeTheme,
   onChangeFont,
@@ -121,6 +129,8 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onToggleEditPass,
   onToggleRewriteAllowed,
   onToggleFind,
+  onAddComment,
+  onToggleComments,
   onInsertPageBreak,
   onRequestInsertLink,
   onOpenInsertImage,
@@ -363,6 +373,36 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         >
           <Search className="w-3.5 h-3.5" />
         </ToolbarBtn>
+        <ToolbarBtn
+          label="Add comment"
+          title="Add note to selection or cursor (Ctrl/Cmd+Alt+M)"
+          onClick={onAddComment}
+        >
+          <MessageSquarePlus className="w-3.5 h-3.5" />
+        </ToolbarBtn>
+        <button
+          type="button"
+          aria-pressed={commentsOpen}
+          aria-label={
+            openCommentCount > 0
+              ? `Notes (${openCommentCount} open)`
+              : 'Toggle notes panel'
+          }
+          title="Show or hide document notes (Ctrl/Cmd+Shift+M)"
+          onClick={onToggleComments}
+          className="inline-flex items-center gap-1 px-1.5 h-7 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums focus-visible:outline-2"
+          style={{
+            backgroundColor: commentsOpen ? 'var(--accent-soft)' : 'transparent',
+            color: commentsOpen ? 'var(--accent)' : 'var(--text-secondary)',
+            outlineColor: 'var(--accent)',
+          }}
+        >
+          <MessageSquareText className="w-3.5 h-3.5" />
+          <span className="hidden 2xl:inline">Notes</span>
+          {openCommentCount > 0 && (
+            <span className="font-mono text-[11px]">{openCommentCount}</span>
+          )}
+        </button>
       </div>
 
       {/* Right: AI Guardrails, Layout & Visual Theme Switcher */}

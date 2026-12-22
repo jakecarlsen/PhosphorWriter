@@ -11,10 +11,15 @@ import TableCell from '@tiptap/extension-table-cell';
 import { ChevronDown, ChevronUp, Link as LinkIcon, Replace, X } from 'lucide-react';
 import type {
   AiSettings,
+  CommentCategory,
+  CommentSortMode,
+  CommentStatusFilter,
+  DocumentComment,
   EditorFontChoice,
   FlatHeading,
   PageSetupConfig,
   ParagraphIndentConfig,
+  PrintCommentsMode,
   ProofreadWindowSelection,
   ProseMirrorIssueRange,
   RewriteResult,
@@ -72,6 +77,7 @@ import {
 } from './extensions/proofreadPlugin';
 import { ParagraphIndent } from './extensions/paragraphIndent';
 import { PageBreak } from './extensions/pageBreak';
+import { PaginationDecorations, paginationPluginKey } from './extensions/paginationPlugin';
 import {
   ResizableImage,
   readImageFileAsDataUrl,
@@ -84,15 +90,20 @@ import {
 } from './utils/indentLogic';
 import {
   DEFAULT_PAGE_SETUP,
+  PAGE_SIZE_SPECS,
   buildDynamicPrintCss,
+  formatMarginSummary,
   getPageLayoutPx,
   normalizePageSetup,
 } from './utils/pageSetupLogic';
 import {
-  computePaginationLayout,
+  computeMarginAwarePagination,
+  estimatePaginationForSetup,
+  getPageNumberForCursor,
   normalizeExternalPageBreaksHtml,
-  type MeasuredBlock,
-  type PaginationSummary,
+  type EstimatedDocBlock,
+  type FlowMeasuredBlock,
+  type PaginationPlan,
 } from './utils/paginationLogic';
 import { isTauriRuntime, proofreadText, rewriteText } from './services/aiService';
 import { TopBar } from './components/TopBar';
@@ -107,6 +118,24 @@ import { ExportSaveModal } from './components/ExportSaveModal';
 import { IndentationModal, type IndentApplyScope } from './components/IndentationModal';
 import { PageSetupModal } from './components/PageSetupModal';
 import { PageMarginRuler } from './components/PageMarginRuler';
+import {
+  CommentDecorations,
+  CommentMark,
+  commentPluginKey,
+  extractCommentAnchors,
+} from './extensions/commentMark';
+import {
+  enrichCommentsWithPositions,
+  filterAndSortComments,
+  formatCommentReferenceTag,
+  getCommentCategoryMeta,
+  selectCommentsForPrint,
+  truncateQuotedExcerpt,
+  type CommentAnchorPosition,
+  type EnrichedDocumentComment,
+} from './utils/commentsLogic';
+import { CommentsSidebar, type ComposerDraftContext } from './components/CommentsSidebar';
+import { PrintOptionsModal, type PrintJobOptions } from './components/PrintOptionsModal';
 import {
   ImageContextBar,
   InsertImageModal,
@@ -262,6 +291,24 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<'ai' | 'shortcuts' | 'desktop'>('ai');
 
+  // Author Notes & Comments state (color-coded + CRT 84 monochrome visual clues + printable)
+  const [commentsOpen, setCommentsOpen] = useState<boolean>(false);
+  const [commentAnchors, setCommentAnchors] = useState<CommentAnchorPosition[]>([]);
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
+  const [commentSearch, setCommentSearch] = useState<string>('');
+  const [commentStatusFilter, setCommentStatusFilter] = useState<CommentStatusFilter>('open');
+  const [commentCategoryFilter, setCommentCategoryFilter] = useState<CommentCategory | 'all'>('all');
+  const [commentSortMode, setCommentSortMode] = useState<CommentSortMode>('doc-order');
+  const [commentComposerOpen, setCommentComposerOpen] = useState<boolean>(false);
+  const [commentComposerContext, setCommentComposerContext] =
+    useState<ComposerDraftContext | null>(null);
+  const pendingCommentRangeRef = useRef<{ from: number; to: number } | null>(null);
+
+  // Print Options Modal & Active Print-With-Comments State
+  const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
+  const [printModalInitialMode, setPrintModalInitialMode] = useState<PrintCommentsMode>('none');
+  const [activePrintJob, setActivePrintJob] = useState<PrintJobOptions | null>(null);
+
   const activeDoc = useMemo(
     () => documents.find((d) => d.id === activeDocId) ?? documents[0],
     [documents, activeDocId]
@@ -313,13 +360,14 @@ export default function App() {
 
   const [crtWarmupPulse, setCrtWarmupPulse] = useState<boolean>(false);
   const editorHostRef = useRef<HTMLDivElement | null>(null);
-  const [paginationSummary, setPaginationSummary] = useState<PaginationSummary>(() => ({
-    totalPages: 1,
-    contentHeightPx: 864,
-    autoBreaks: [],
-    manualBreakPages: [],
-    manualBreakCount: 0,
-  }));
+  const lastDispatchedPlanRef = useRef<PaginationPlan | null>(null);
+  const [paginationPlan, setPaginationPlan] = useState<PaginationPlan | null>(null);
+  const [pagelessPageMetrics, setPagelessPageMetrics] = useState<{
+    totalPages: number;
+    currentPage: number;
+    manualBreakCount: number;
+  }>({ totalPages: 1, currentPage: 1, manualBreakCount: 0 });
+  const [cursorPos, setCursorPos] = useState<number>(0);
   const themeRef = useRef<ThemeMode>(theme);
   themeRef.current = theme;
   const prevThemeRef = useRef<ThemeMode>(theme);
@@ -390,6 +438,11 @@ export default function App() {
     setSelectedIssueId(issue.id);
   }, []);
 
+  const handleSelectCommentFromEditor = useCallback((commentId: string) => {
+    setActiveCommentId(commentId);
+    setCommentsOpen(true);
+  }, []);
+
   // Auto-collapse outline drawer when viewport narrows to mobile width
   useEffect(() => {
     const onResize = () => {
@@ -432,6 +485,11 @@ export default function App() {
       ProofreadDecorations.configure({
         onSelectIssue: handleSelectIssueFromEditor,
       }),
+      CommentMark,
+      CommentDecorations.configure({
+        onSelectComment: handleSelectCommentFromEditor,
+      }),
+      PaginationDecorations,
     ],
     content: activeDoc.contentHtml,
     editorProps: {
@@ -514,7 +572,9 @@ export default function App() {
         }
       });
       setFlatHeadings(headings);
+      setCursorPos(ed.state.selection.from);
       setActiveHeadingId(findActiveHeadingId(headings, ed.state.selection.from));
+      setCommentAnchors(extractCommentAnchors(ed.state.doc));
 
       if (!isSwitchingDocRef.current) {
         // Invalidate any in-flight AI proofread response calculated on pre-edit offsets
@@ -567,6 +627,7 @@ export default function App() {
     },
     onSelectionUpdate({ editor: ed }) {
       const { from, to } = ed.state.selection;
+      setCursorPos(from);
       setHasSelection(to > from);
       setIsTableSelected(ed.isActive('table'));
       if (ed.isActive('image')) {
@@ -653,50 +714,190 @@ export default function App() {
     });
     setFlatHeadings(headings);
     setActiveHeadingId(findActiveHeadingId(headings, editor.state.selection.from));
+    setCommentAnchors(extractCommentAnchors(editor.state.doc));
   }, [editor]);
 
-  // Recompute live automatic & manual page break markers when in Paged View
+  // Recompute margin-accurate pagination spacers in Paged View and setup-aware page counts in Pageless View
   useEffect(() => {
-    if (!editor || !printLayout) {
+    if (!editor || editor.isDestroyed) {
       return;
     }
 
+    const arePlansEqual = (a: PaginationPlan | null, b: PaginationPlan | null): boolean => {
+      if (a === b) return true;
+      if (!a || !b) return false;
+      if (
+        a.totalPages !== b.totalPages ||
+        a.totalSheetHeightPx !== b.totalSheetHeightPx ||
+        a.contentHeightPx !== b.contentHeightPx ||
+        a.marginTopPx !== b.marginTopPx ||
+        a.marginBottomPx !== b.marginBottomPx ||
+        a.autoBreaks.length !== b.autoBreaks.length ||
+        a.manualBreaks.length !== b.manualBreaks.length
+      ) {
+        return false;
+      }
+      for (let i = 0; i < a.autoBreaks.length; i++) {
+        const x = a.autoBreaks[i];
+        const y = b.autoBreaks[i];
+        if (
+          x.pos !== y.pos ||
+          x.nextPage !== y.nextPage ||
+          x.beforeSpacerPx !== y.beforeSpacerPx ||
+          x.afterSpacerPx !== y.afterSpacerPx
+        ) {
+          return false;
+        }
+      }
+      for (let i = 0; i < a.manualBreaks.length; i++) {
+        const x = a.manualBreaks[i];
+        const y = b.manualBreaks[i];
+        if (
+          x.pos !== y.pos ||
+          x.nodeSize !== y.nodeSize ||
+          x.nextPage !== y.nextPage ||
+          x.beforeSpacerPx !== y.beforeSpacerPx ||
+          x.afterSpacerPx !== y.afterSpacerPx
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const collectEstimatedBlocks = (): EstimatedDocBlock[] => {
+      const blocks: EstimatedDocBlock[] = [];
+      editor.state.doc.forEach((node, offset) => {
+        const name = node.type.name;
+        if (name === 'pageBreak') {
+          blocks.push({ type: 'pageBreak', pos: offset });
+        } else if (name === 'heading') {
+          const lvl = Math.min(3, Math.max(1, Number(node.attrs.level) || 1)) as 1 | 2 | 3;
+          blocks.push({
+            type: 'heading',
+            headingLevel: lvl,
+            textLength: node.textContent.length,
+            pos: offset,
+          });
+        } else if (name === 'horizontalRule') {
+          blocks.push({ type: 'hr', pos: offset });
+        } else if (name === 'image') {
+          blocks.push({
+            type: 'image',
+            widthPercent: Number(node.attrs.width) || 75,
+            pos: offset,
+          });
+        } else if (name === 'table') {
+          blocks.push({
+            type: 'table',
+            rowCount: Math.max(1, node.childCount),
+            pos: offset,
+          });
+        } else if (name === 'bulletList' || name === 'orderedList') {
+          blocks.push({
+            type: 'list',
+            itemCount: Math.max(1, node.childCount),
+            textLength: node.textContent.length,
+            pos: offset,
+          });
+        } else if (name === 'blockquote') {
+          blocks.push({
+            type: 'blockquote',
+            textLength: node.textContent.length,
+            pos: offset,
+          });
+        } else {
+          blocks.push({
+            type: 'paragraph',
+            textLength: node.textContent.length,
+            pos: offset,
+          });
+        }
+      });
+      return blocks;
+    };
+
+    // Pageless Mode: clear Paged View spacer decorations and compute setup-aware page count
+    if (!printLayout) {
+      if (lastDispatchedPlanRef.current !== null) {
+        lastDispatchedPlanRef.current = null;
+        setPaginationPlan(null);
+        editor.view.dispatch(
+          editor.state.tr
+            .setMeta(paginationPluginKey, { enabled: false, plan: null })
+            .setMeta('addToHistory', false)
+        );
+      }
+
+      const updatePagelessEstimate = () => {
+        if (editor.isDestroyed) return;
+        const est = estimatePaginationForSetup(
+          collectEstimatedBlocks(),
+          activePageSetup,
+          fontChoice,
+          editor.state.selection.from
+        );
+        setPagelessPageMetrics((prev) =>
+          prev.totalPages === est.totalPages &&
+          prev.currentPage === est.currentPage &&
+          prev.manualBreakCount === est.manualBreakCount
+            ? prev
+            : est
+        );
+      };
+
+      updatePagelessEstimate();
+      editor.on('update', updatePagelessEstimate);
+      editor.on('selectionUpdate', updatePagelessEstimate);
+      return () => {
+        editor.off('update', updatePagelessEstimate);
+        editor.off('selectionUpdate', updatePagelessEstimate);
+      };
+    }
+
+    // Paged Mode: measure intrinsic top-level block heights & CSS vertical margins via nodeDOM
     let rafId: number | null = null;
 
     const measurePagination = () => {
-      const hostEl = editorHostRef.current;
-      const pmEl = hostEl?.querySelector('.ProseMirror') as HTMLElement | null;
-      if (!hostEl || !pmEl) return;
-
-      const hostTop = hostEl.getBoundingClientRect().top;
-      const blocks: MeasuredBlock[] = [];
-      for (const child of Array.from(pmEl.children)) {
-        const el = child as HTMLElement;
-        const rect = el.getBoundingClientRect();
-        blocks.push({
-          top: rect.top - hostTop,
-          height: rect.height,
-          isManualBreak:
-            el.getAttribute('data-type') === 'page-break' || el.classList.contains('pw-page-break'),
-        });
-      }
-
-      const next = computePaginationLayout(blocks, activePageSetup);
-      setPaginationSummary((prev) => {
-        if (
-          prev.totalPages === next.totalPages &&
-          prev.manualBreakCount === next.manualBreakCount &&
-          prev.contentHeightPx === next.contentHeightPx &&
-          prev.autoBreaks.length === next.autoBreaks.length &&
-          prev.autoBreaks.every(
-            (b, i) =>
-              b.yPx === next.autoBreaks[i]?.yPx && b.pageNumber === next.autoBreaks[i]?.pageNumber
-          )
-        ) {
-          return prev;
+      if (editor.isDestroyed) return;
+      const blocks: FlowMeasuredBlock[] = [];
+      editor.state.doc.forEach((node, offset) => {
+        const isManualBreak = node.type.name === 'pageBreak';
+        if (isManualBreak) {
+          blocks.push({
+            pos: offset,
+            nodeSize: node.nodeSize,
+            height: 0,
+            marginTop: 0,
+            marginBottom: 0,
+            isManualBreak: true,
+          });
+          return;
         }
-        return next;
+        const dom = editor.view.nodeDOM(offset);
+        if (!dom || !(dom instanceof HTMLElement)) return;
+        const rect = dom.getBoundingClientRect();
+        const cs = window.getComputedStyle(dom);
+        blocks.push({
+          pos: offset,
+          nodeSize: node.nodeSize,
+          height: rect.height,
+          marginTop: parseFloat(cs.marginTop) || 0,
+          marginBottom: parseFloat(cs.marginBottom) || 0,
+          isManualBreak: false,
+        });
       });
+
+      const nextPlan = computeMarginAwarePagination(blocks, activePageSetup);
+      if (!arePlansEqual(lastDispatchedPlanRef.current, nextPlan)) {
+        lastDispatchedPlanRef.current = nextPlan;
+        setPaginationPlan(nextPlan);
+        editor.view.dispatch(
+          editor.state.tr
+            .setMeta(paginationPluginKey, { enabled: true, plan: nextPlan })
+            .setMeta('addToHistory', false)
+        );
+      }
     };
 
     const scheduleMeasure = () => {
@@ -992,6 +1193,8 @@ export default function App() {
       setActiveDocId(docId);
       setIssues([]);
       setSelectedIssueId(null);
+      setActiveCommentId(null);
+      setCommentComposerOpen(false);
       setRewriteResult(null);
       setEditPassActive(false);
       setEditPassWindow(null);
@@ -1685,8 +1888,213 @@ export default function App() {
     []
   );
 
-  const handlePrintDocument = useCallback(() => {
-    void printCurrentDocument();
+  const handleOpenPrintModal = useCallback((initialMode: PrintCommentsMode = 'none') => {
+    setPrintModalInitialMode(initialMode);
+    setPrintModalOpen(true);
+  }, []);
+
+  const handleOpenCommentComposer = useCallback(() => {
+    if (!editor) return;
+    const { from, to } = editor.state.selection;
+    let targetFrom = from;
+    let targetTo = to;
+
+    // If no text is selected, smartly expand to the word under the cursor when available
+    if (targetFrom === targetTo) {
+      const $pos = editor.state.doc.resolve(from);
+      const parentText = $pos.parent.isTextblock ? $pos.parent.textContent : '';
+      const offsetInParent = $pos.parentOffset;
+      if (parentText.trim().length > 0) {
+        let start = offsetInParent;
+        let end = offsetInParent;
+        while (start > 0 && /[\w'-]/.test(parentText[start - 1])) start--;
+        while (end < parentText.length && /[\w'-]/.test(parentText[end])) end++;
+        if (end > start) {
+          const parentStart = from - offsetInParent;
+          targetFrom = parentStart + start;
+          targetTo = parentStart + end;
+        }
+      }
+    }
+
+    const quoted =
+      targetTo > targetFrom
+        ? truncateQuotedExcerpt(editor.state.doc.textBetween(targetFrom, targetTo, ' '))
+        : '';
+
+    pendingCommentRangeRef.current =
+      targetTo > targetFrom ? { from: targetFrom, to: targetTo } : null;
+
+    const currentSection =
+      flatHeadings.find((h) => h.id === findActiveHeadingId(flatHeadings, targetFrom))?.text ??
+      undefined;
+
+    setCommentComposerContext({
+      quotedText: quoted,
+      sectionTitle: currentSection,
+      hasSelection: targetTo > targetFrom,
+    });
+    setCommentsOpen(true);
+    setCommentComposerOpen(true);
+  }, [editor, flatHeadings]);
+
+  const handleCreateComment = useCallback(
+    ({ category, body }: { category: CommentCategory; body: string }) => {
+      if (!editor) return;
+      const now = Date.now();
+      const id = `note-${now}-${Math.random().toString(36).slice(2, 7)}`;
+      const range = pendingCommentRangeRef.current;
+
+      if (range && range.to > range.from && range.to <= editor.state.doc.content.size) {
+        editor
+          .chain()
+          .setTextSelection(range)
+          .setCommentAnchor(id)
+          .run();
+      }
+
+      const newComment: DocumentComment = {
+        id,
+        category,
+        body,
+        quotedText: commentComposerContext?.quotedText || '',
+        sectionTitle: commentComposerContext?.sectionTitle,
+        createdAt: now,
+        updatedAt: now,
+        resolved: false,
+      };
+
+      const targetDocId = activeDocIdRef.current;
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.id === targetDocId
+            ? { ...d, comments: [...(d.comments ?? []), newComment], updatedAt: now }
+            : d
+        )
+      );
+      setActiveCommentId(id);
+      setCommentComposerOpen(false);
+      pendingCommentRangeRef.current = null;
+      if (commentStatusFilter === 'resolved') {
+        setCommentStatusFilter('open');
+      }
+      if (commentCategoryFilter !== 'all' && commentCategoryFilter !== category) {
+        setCommentCategoryFilter('all');
+      }
+    },
+    [editor, commentComposerContext, commentStatusFilter, commentCategoryFilter]
+  );
+
+  const handleSelectCommentFromSidebar = useCallback(
+    (comment: EnrichedDocumentComment) => {
+      setActiveCommentId(comment.id);
+      if (!editor) return;
+      if (
+        comment.anchorFrom !== null &&
+        comment.anchorTo !== null &&
+        comment.anchorTo <= editor.state.doc.content.size
+      ) {
+        editor
+          .chain()
+          .focus()
+          .setTextSelection({ from: comment.anchorFrom, to: comment.anchorTo })
+          .scrollIntoView()
+          .run();
+      }
+    },
+    [editor]
+  );
+
+  const handleUpdateComment = useCallback(
+    (id: string, updates: { body: string; category: CommentCategory }) => {
+      const now = Date.now();
+      const targetDocId = activeDocIdRef.current;
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.id === targetDocId
+            ? {
+                ...d,
+                comments: (d.comments ?? []).map((c) =>
+                  c.id === id
+                    ? { ...c, body: updates.body, category: updates.category, updatedAt: now }
+                    : c
+                ),
+                updatedAt: now,
+              }
+            : d
+        )
+      );
+    },
+    []
+  );
+
+  const handleToggleResolveComment = useCallback((id: string) => {
+    const now = Date.now();
+    const targetDocId = activeDocIdRef.current;
+    setDocuments((prev) =>
+      prev.map((d) =>
+        d.id === targetDocId
+          ? {
+              ...d,
+              comments: (d.comments ?? []).map((c) =>
+                c.id === id ? { ...c, resolved: !c.resolved, updatedAt: now } : c
+              ),
+              updatedAt: now,
+            }
+          : d
+      )
+    );
+  }, []);
+
+  const handleDeleteComment = useCallback(
+    (id: string) => {
+      if (editor && !editor.isDestroyed) {
+        editor.chain().unsetCommentAnchor(id).run();
+      }
+      const now = Date.now();
+      const targetDocId = activeDocIdRef.current;
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.id === targetDocId
+            ? {
+                ...d,
+                comments: (d.comments ?? []).filter((c) => c.id !== id),
+                updatedAt: now,
+              }
+            : d
+        )
+      );
+      setActiveCommentId((prev) => (prev === id ? null : prev));
+    },
+    [editor]
+  );
+
+  const handleExecutePrint = useCallback((options: PrintJobOptions) => {
+    setPrintModalOpen(false);
+    setActivePrintJob(options);
+    document.documentElement.setAttribute('data-print-comments', options.commentsMode);
+
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      window.removeEventListener('afterprint', cleanup);
+      document.documentElement.removeAttribute('data-print-comments');
+      setActivePrintJob(null);
+    };
+
+    window.addEventListener('afterprint', cleanup);
+
+    // Wait two animation frames so React + ProseMirror commit inline print callouts / appendix
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        void printCurrentDocument().finally(() => {
+          // On browsers where window.print() is synchronous or afterprint doesn't fire (e.g. some webviews),
+          // keep print attributes alive long enough for the native print snapshot then clean up safely.
+          window.setTimeout(cleanup, 1200);
+        });
+      });
+    });
   }, []);
 
   const handleInsertImage = useCallback(
@@ -1730,12 +2138,14 @@ export default function App() {
           setFindOpen(false);
           setLinkBarOpen(false);
           setSelectedIssueId(null);
+          setCommentComposerOpen(false);
           if (settingsOpen) setSettingsOpen(false);
           if (exportModalOpen) setExportModalOpen(false);
           if (indentModalOpen) setIndentModalOpen(false);
           if (pageSetupModalOpen) setPageSetupModalOpen(false);
           if (insertImageModalOpen) setInsertImageModalOpen(false);
           if (insertTableModalOpen) setInsertTableModalOpen(false);
+          if (printModalOpen) setPrintModalOpen(false);
         }
         return;
       }
@@ -1752,7 +2162,13 @@ export default function App() {
         setExportModalOpen(true);
       } else if (key === 'p' && !e.shiftKey) {
         e.preventDefault();
-        handlePrintDocument();
+        handleOpenPrintModal('none');
+      } else if (key === 'm' && e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        handleOpenCommentComposer();
+      } else if (key === 'm' && e.shiftKey) {
+        e.preventDefault();
+        setCommentsOpen((prev) => !prev);
       } else if (key === 'f' && !e.shiftKey) {
         e.preventDefault();
         setFindOpen((prev) => !prev);
@@ -1797,10 +2213,12 @@ export default function App() {
     pageSetupModalOpen,
     insertImageModalOpen,
     insertTableModalOpen,
+    printModalOpen,
     handleToggleEditPass,
     handleOpenDocument,
     handleSaveDocument,
-    handlePrintDocument,
+    handleOpenPrintModal,
+    handleOpenCommentComposer,
   ]);
 
   const outlineTree = useMemo(() => buildOutlineTree(flatHeadings), [flatHeadings]);
@@ -1809,6 +2227,75 @@ export default function App() {
     () => flatHeadings.find((h) => h.id === activeHeadingId)?.text ?? null,
     [flatHeadings, activeHeadingId]
   );
+
+  // Enrich active document comments with reading-order numbers, live anchor positions, and page numbers
+  const enrichedComments = useMemo(
+    () =>
+      enrichCommentsWithPositions(
+        activeDoc.comments ?? [],
+        commentAnchors,
+        printLayout ? (pos) => getPageNumberForCursor(paginationPlan, pos) : undefined
+      ),
+    [activeDoc.comments, commentAnchors, printLayout, paginationPlan]
+  );
+
+  const visibleComments = useMemo(
+    () =>
+      filterAndSortComments(enrichedComments, {
+        searchQuery: commentSearch,
+        status: commentStatusFilter,
+        category: commentCategoryFilter,
+        sort: commentSortMode,
+      }),
+    [
+      enrichedComments,
+      commentSearch,
+      commentStatusFilter,
+      commentCategoryFilter,
+      commentSortMode,
+    ]
+  );
+
+  const openCommentCount = useMemo(
+    () => enrichedComments.filter((c) => !c.resolved).length,
+    [enrichedComments]
+  );
+
+  const printableComments = useMemo(() => {
+    if (!activePrintJob || activePrintJob.commentsMode === 'none') return [];
+    return selectCommentsForPrint(enrichedComments, {
+      includeResolved: activePrintJob.includeResolved,
+      categoryFilter: activePrintJob.categoryFilter,
+    });
+  }, [activePrintJob, enrichedComments]);
+
+  const unanchoredPrintableComments = useMemo(
+    () => printableComments.filter((c) => c.anchorFrom === null),
+    [printableComments]
+  );
+
+  const appendixCommentsToPrint = useMemo(() => {
+    if (!activePrintJob || activePrintJob.commentsMode === 'none') return [];
+    return activePrintJob.commentsMode === 'endnotes'
+      ? printableComments
+      : unanchoredPrintableComments;
+  }, [activePrintJob, printableComments, unanchoredPrintableComments]);
+
+  // Push live comment metadata & print callout state into ProseMirror decorations
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const printMode: PrintCommentsMode = activePrintJob?.commentsMode ?? 'none';
+    const printableIds = printableComments.map((c) => c.id);
+    const tr = editor.state.tr
+      .setMeta(commentPluginKey, {
+        comments: enrichedComments,
+        activeCommentId,
+        printCommentsMode: printMode,
+        printableCommentIds: printableIds,
+      })
+      .setMeta('addToHistory', false);
+    editor.view.dispatch(tr);
+  }, [editor, enrichedComments, activeCommentId, activePrintJob, printableComments]);
 
   const selectedIssueIndex = useMemo(
     () => issues.findIndex((i) => i.id === selectedIssueId),
@@ -1888,7 +2375,7 @@ export default function App() {
             void handleSaveDocument();
           }}
           onOpenExportModal={() => setExportModalOpen(true)}
-          onPrint={handlePrintDocument}
+          onPrint={() => handleOpenPrintModal('none')}
           onOpenSettings={() => {
             setSettingsInitialTab('ai');
             setSettingsOpen(true);
@@ -1908,6 +2395,8 @@ export default function App() {
           editPassActive={editPassActive}
           rewriteAllowed={rewriteAllowed}
           findOpen={findOpen}
+          commentsOpen={commentsOpen}
+          openCommentCount={openCommentCount}
           hasCustomIndent={hasNonZeroIndent(activeParagraphIndent)}
           onChangeTheme={setTheme}
           onChangeFont={setFontChoice}
@@ -1926,6 +2415,8 @@ export default function App() {
             });
           }}
           onToggleFind={() => setFindOpen((f) => !f)}
+          onAddComment={handleOpenCommentComposer}
+          onToggleComments={() => setCommentsOpen((prev) => !prev)}
           onInsertPageBreak={() => editor?.chain().focus().insertPageBreak().run()}
           onRequestInsertLink={handleRequestInsertLink}
           onOpenInsertImage={() => setInsertImageModalOpen(true)}
@@ -2176,13 +2667,34 @@ export default function App() {
         {/* Primary Document Canvas */}
         <main className="pw-print-container flex-1 min-w-0 overflow-y-auto px-4 sm:px-8 py-6">
           {printLayout && !focusMode && (
-            <PageMarginRuler
-              pageSetup={activePageSetup}
-              totalPages={paginationSummary.totalPages}
-              manualBreakCount={paginationSummary.manualBreakCount}
-              onChangeMargins={(next) => handleUpdatePageSetup(next)}
-              onOpenPageSetup={() => setPageSetupModalOpen(true)}
-            />
+            <>
+              {/* Non-printed document title strip sits above the margin ruler so Page 1 top margin is 100% exact */}
+              <div
+                className="no-print mx-auto mb-2 pb-1.5 border-b"
+                style={{
+                  width: '100%',
+                  maxWidth: `${activePageLayoutPx.widthPx}px`,
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <input
+                  type="text"
+                  aria-label="Document title"
+                  value={activeDoc.title}
+                  onChange={(e) => handleRenameTitle(e.target.value)}
+                  placeholder="Document title..."
+                  className="w-full bg-transparent text-xs font-medium tracking-wide focus:outline-none"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+              </div>
+              <PageMarginRuler
+                pageSetup={activePageSetup}
+                totalPages={paginationPlan?.totalPages ?? 1}
+                manualBreakCount={paginationPlan?.manualBreakCount ?? 0}
+                onChangeMargins={(next) => handleUpdatePageSetup(next)}
+                onOpenPageSetup={() => setPageSetupModalOpen(true)}
+              />
+            </>
           )}
           <div
             className={
@@ -2196,6 +2708,7 @@ export default function App() {
                 ? ({
                     '--page-width': `${activePageLayoutPx.widthPx}px`,
                     '--page-min-height': `${activePageLayoutPx.minHeightPx}px`,
+                    '--sheet-total-min-height': `${paginationPlan?.totalSheetHeightPx ?? activePageLayoutPx.minHeightPx}px`,
                     '--page-pad-top': `${activePageLayoutPx.paddingTopPx}px`,
                     '--page-pad-right': `${activePageLayoutPx.paddingRightPx}px`,
                     '--page-pad-bottom': `${activePageLayoutPx.paddingBottomPx}px`,
@@ -2204,35 +2717,98 @@ export default function App() {
                 : undefined
             }
           >
-            {/* Editable Document Title (syncs directly with document tab name) */}
-            <div className="no-print mb-5 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
-              <input
-                type="text"
-                aria-label="Document title"
-                value={activeDoc.title}
-                onChange={(e) => handleRenameTitle(e.target.value)}
-                placeholder="Document title..."
-                className="w-full bg-transparent text-xs font-medium tracking-wide focus:outline-none"
-                style={{ color: 'var(--text-muted)' }}
-              />
-            </div>
+            {/* Editable Document Title (rendered inside fluid canvas in Pageless View) */}
+            {!printLayout && (
+              <div className="no-print mb-5 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                <input
+                  type="text"
+                  aria-label="Document title"
+                  value={activeDoc.title}
+                  onChange={(e) => handleRenameTitle(e.target.value)}
+                  placeholder="Document title..."
+                  className="w-full bg-transparent text-xs font-medium tracking-wide focus:outline-none"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+              </div>
+            )}
 
             <div ref={editorHostRef} className="pw-editor-page-host">
-              {printLayout &&
-                paginationSummary.autoBreaks.map((marker) => (
-                  <div
-                    key={`auto-break-${marker.pageNumber}-${marker.yPx}`}
-                    aria-hidden="true"
-                    className="pw-auto-page-break no-print"
-                    style={{ top: `${marker.yPx}px` }}
-                  >
-                    <span className="pw-auto-page-break-label">Page {marker.pageNumber}</span>
-                  </div>
-                ))}
               <EditorContent editor={editor} />
             </div>
+
+            {/* Print-Only Author Notes & Comments Appendix (Endnotes mode, or general unanchored notes in Inline mode) */}
+            {appendixCommentsToPrint.length > 0 && (
+              <section
+                className="pw-print-comments-appendix"
+                data-has-unanchored={unanchoredPrintableComments.length > 0 ? 'true' : 'false'}
+                aria-hidden="true"
+              >
+                <h2 className="pw-print-comments-appendix-title">
+                  {activePrintJob?.commentsMode === 'inline'
+                    ? 'General Document Notes'
+                    : 'Author Notes & Comments'}
+                </h2>
+                <p className="pw-print-comments-appendix-subtitle">
+                  {activeDoc.title || 'Untitled Document'} · {appendixCommentsToPrint.length}{' '}
+                  {appendixCommentsToPrint.length === 1 ? 'note' : 'notes'}
+                </p>
+                {appendixCommentsToPrint.map((comment) => {
+                  const meta = getCommentCategoryMeta(comment.category);
+                  const refTag = formatCommentReferenceTag(comment.docNumber, comment.category);
+                  return (
+                    <div key={comment.id} className="pw-print-comments-appendix-item">
+                      <div className="pw-print-comments-appendix-meta">
+                        [{refTag}] {meta.crtGlyph} {meta.label}
+                        {comment.pageNumber !== null ? ` · Page ${comment.pageNumber}` : ''}
+                        {comment.sectionTitle ? ` · ${comment.sectionTitle}` : ''}
+                        {comment.resolved ? ' · Resolved' : ''}
+                      </div>
+                      {comment.quotedText && (
+                        <div className="pw-print-comments-appendix-quote">
+                          “{comment.quotedText}”
+                        </div>
+                      )}
+                      <div className="pw-print-comments-appendix-body">{comment.body}</div>
+                    </div>
+                  );
+                })}
+              </section>
+            )}
           </div>
         </main>
+
+        {/* Right-Docked Notes & Comments Sidebar */}
+        {!focusMode && !rewriteResult && (
+          <CommentsSidebar
+            isOpen={commentsOpen}
+            theme={theme}
+            allComments={enrichedComments}
+            visibleComments={visibleComments}
+            activeCommentId={activeCommentId}
+            searchQuery={commentSearch}
+            statusFilter={commentStatusFilter}
+            categoryFilter={commentCategoryFilter}
+            sortMode={commentSortMode}
+            composerOpen={commentComposerOpen}
+            composerContext={commentComposerContext}
+            onChangeSearch={setCommentSearch}
+            onChangeStatusFilter={setCommentStatusFilter}
+            onChangeCategoryFilter={setCommentCategoryFilter}
+            onChangeSortMode={setCommentSortMode}
+            onOpenComposer={handleOpenCommentComposer}
+            onCancelComposer={() => {
+              setCommentComposerOpen(false);
+              pendingCommentRangeRef.current = null;
+            }}
+            onCreateComment={handleCreateComment}
+            onSelectComment={handleSelectCommentFromSidebar}
+            onUpdateComment={handleUpdateComment}
+            onToggleResolveComment={handleToggleResolveComment}
+            onDeleteComment={handleDeleteComment}
+            onPrintWithComments={() => handleOpenPrintModal('inline')}
+            onClose={() => setCommentsOpen(false)}
+          />
+        )}
 
         {/* Side-by-Side AI Revision Comparison Pane */}
         {rewriteResult && (
@@ -2267,6 +2843,15 @@ export default function App() {
       {/* Bottom Writing Metrics Status Bar */}
       <StatusBar
         metrics={metrics}
+        currentPage={
+          printLayout
+            ? getPageNumberForCursor(paginationPlan, cursorPos)
+            : pagelessPageMetrics.currentPage
+        }
+        totalPages={printLayout ? (paginationPlan?.totalPages ?? 1) : pagelessPageMetrics.totalPages}
+        pageSetupSummary={`${PAGE_SIZE_SPECS[activePageSetup.paperSize].label} · ${
+          activePageSetup.orientation === 'landscape' ? 'Landscape' : 'Portrait'
+        } · ${formatMarginSummary(activePageSetup)}`}
         activeSectionTitle={activeSectionTitle}
         linkedFileName={activeLinkedFileName}
         hasDirectDiskLink={activeHasDirectDiskLink}
@@ -2278,6 +2863,9 @@ export default function App() {
         provider={aiSettings.provider}
         activeModel={activeModelName}
         windowLabel={activeWindowLabel}
+        openCommentCount={openCommentCount}
+        onOpenPageSetup={() => setPageSetupModalOpen(true)}
+        onOpenComments={() => setCommentsOpen(true)}
         onRunProofreadNow={runProofread}
         onOpenFirstIssue={() => {
           if (issues.length > 0) {
@@ -2325,6 +2913,20 @@ export default function App() {
         hasDirectDiskLink={activeHasDirectDiskLink}
         onExport={handleExportDocument}
         onClose={() => setExportModalOpen(false)}
+      />
+
+      {/* Print Options Modal (Clean Manuscript vs Pages + Inline Comments vs Notes Appendix) */}
+      <PrintOptionsModal
+        isOpen={printModalOpen}
+        initialCommentsMode={printModalInitialMode}
+        documentTitle={activeDoc.title}
+        pageSetupSummary={`${PAGE_SIZE_SPECS[activePageSetup.paperSize].label} · ${
+          activePageSetup.orientation === 'landscape' ? 'Landscape' : 'Portrait'
+        } · ${formatMarginSummary(activePageSetup)}`}
+        comments={enrichedComments}
+        onExecutePrint={handleExecutePrint}
+        onOpenPageSetup={() => setPageSetupModalOpen(true)}
+        onClose={() => setPrintModalOpen(false)}
       />
 
       {/* AI Model Settings, Shortcuts & Cross-Platform Build Guide Modal */}

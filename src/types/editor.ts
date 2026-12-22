@@ -36,11 +36,36 @@ export interface PageSetupConfig {
   marginLeft: number;
 }
 
+export type CommentCategory = 'idea' | 'revision' | 'research' | 'continuity' | 'question';
+
+export type CommentSortMode = 'doc-order' | 'newest' | 'oldest' | 'category' | 'status';
+
+export type CommentStatusFilter = 'open' | 'resolved' | 'all';
+
+export type PrintCommentsMode = 'none' | 'inline' | 'endnotes';
+
+export interface DocumentComment {
+  id: string;
+  /** Semantic category used for color-coding AND monochrome CRT 84 visual clues */
+  category: CommentCategory;
+  /** Author's note body */
+  body: string;
+  /** Short excerpt of the anchored passage (or empty for general notes) */
+  quotedText: string;
+  /** Optional nearest heading title where the note lives */
+  sectionTitle?: string;
+  createdAt: number;
+  updatedAt: number;
+  resolved: boolean;
+}
+
 export interface WriterDocument {
   id: string;
   title: string;
   contentHtml: string;
   updatedAt: number;
+  /** Author comments & margin notes attached to this document */
+  comments?: DocumentComment[];
   /** Native desktop disk path (macOS/Linux Tauri) for direct Cmd+S overwrite */
   sourceFilePath?: string;
   /** Display filename of the linked source file (e.g. "MyNovel.docx") */

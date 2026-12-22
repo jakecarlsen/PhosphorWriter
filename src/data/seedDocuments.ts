@@ -6,15 +6,47 @@ export const DEFAULT_DOCUMENTS: WriterDocument[] = [
     title: 'Q3 Engineering Rollout Letter',
     updatedAt: Date.now() - 1000 * 60 * 14,
     contentHtml: `<h1>Q3 Platform Rollout Update</h1>
-<p>Hi team, I wanted to write a quick note to let everyone know where we are at with the Q3 desktop migration and to make sure all of the groups recieve the updated dates before we head into next week. There has been a lot of back and forth about whether we should ship the macOS and Linux builds together, and after talking with QA, it seems like keeping them aligned is definately the safer path for support.</p>
+<p>Hi team, I wanted to write a quick note to let everyone know where we are at with the Q3 desktop migration and to make sure all of the groups recieve the updated dates before we head into next week. There has been a lot of back and forth about whether we should ship the macOS and Linux builds together, and after talking with QA, it seems like <span data-comment-id="seed-c1" class="pw-comment-anchor">keeping them aligned is definately the safer path</span> for support.</p>
 <h2>Release Schedule</h2>
 <p>Please review there schedule carefully and let me know if any milestone does not meets your team's current capacity. We have roughly three weeks before the public beta goes live.</p>
 <h3>Desktop Build Freeze</h3>
-<p>All feature branches for macOS and Fedora Linux need to be merged by Thursday at 5:00 PM Pacific. The release engineering group will cut candidate installers on Friday morning so testers can verify offline signing and printing behavior.</p>
+<p>All feature branches for macOS and Fedora Linux need to be merged by <span data-comment-id="seed-c2" class="pw-comment-anchor">Thursday at 5:00 PM Pacific</span>. The release engineering group will cut candidate installers on Friday morning so testers can verify offline signing and printing behavior.</p>
 <h3>Documentation &amp; Support Handoff</h3>
-<p>Before we announce the beta, we need someone from product to finalize the migration FAQ, and support needs a short checklist covering local model setup. If your team has any open blockers, please reply to this letter by Wednesday noon with the specific issue and who owns the fix.</p>
+<p>Before we announce the beta, we need someone from product to finalize the migration FAQ, and support needs a short checklist covering local model setup. If your team has any open blockers, <span data-comment-id="seed-c3" class="pw-comment-anchor">please reply to this letter by Wednesday noon</span> with the specific issue and who owns the fix.</p>
 <h2>Next Steps</h2>
 <p>I know everyone is juggling multiple priorities right now, so I appreciate you taking the time to look over this. Once we confirm the dates on Thursday, I will send out the final calendar invites for the release readiness review.</p>`,
+    comments: [
+      {
+        id: 'seed-c1',
+        category: 'revision',
+        body: 'Tighten this opening paragraph and lead directly with the ship-together decision.',
+        quotedText: 'keeping them aligned is definately the safer path',
+        sectionTitle: 'Q3 Platform Rollout Update',
+        createdAt: Date.now() - 1000 * 60 * 48,
+        updatedAt: Date.now() - 1000 * 60 * 48,
+        resolved: false,
+      },
+      {
+        id: 'seed-c2',
+        category: 'research',
+        body: 'Double-check with Release Engineering whether the Apple Silicon notarization queue needs a 3:00 PM cutoff instead.',
+        quotedText: 'Thursday at 5:00 PM Pacific',
+        sectionTitle: 'Desktop Build Freeze',
+        createdAt: Date.now() - 1000 * 60 * 32,
+        updatedAt: Date.now() - 1000 * 60 * 32,
+        resolved: false,
+      },
+      {
+        id: 'seed-c3',
+        category: 'question',
+        body: 'Should we cut the Wednesday noon deadline and gather blockers live in Thursday standup instead?',
+        quotedText: 'please reply to this letter by Wednesday noon',
+        sectionTitle: 'Documentation & Support Handoff',
+        createdAt: Date.now() - 1000 * 60 * 15,
+        updatedAt: Date.now() - 1000 * 60 * 15,
+        resolved: false,
+      },
+    ],
   },
   {
     id: 'doc-architecture',
