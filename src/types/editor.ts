@@ -96,7 +96,12 @@ export interface ProofreadWindowSelection {
 export interface AiSettings {
   provider: AiProvider;
   ollamaBaseUrl: string;
+  /** Fast local model used for background spelling & grammar proofreading */
   ollamaModel: string;
+  /** Larger, more capable local model used when AI Rewrite permission is toggled ON */
+  ollamaRewriteModel: string;
+  /** Unload the idle Ollama model (keep_alive: 0) before loading the other model to protect 16–18GB RAM */
+  autoUnloadOnModelSwap: boolean;
   cloudModel: string;
   autoCheckDelayMs: number;
   crtScanlines: boolean;

@@ -11,7 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import type { AiSettings } from '../types/editor';
-import { fetchOllamaModels, type OllamaModelInfo } from '../services/aiService';
+import {
+  fetchOllamaModels,
+  unloadOllamaModel,
+  type OllamaModelInfo,
+} from '../services/aiService';
 import { PWAInstallButton } from './PWAInstallButton';
 
 const CommandBlock: React.FC<{ command: string; label?: string }> = ({ command, label }) => {
@@ -76,17 +80,25 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-const RECOMMENDED_LOCAL_MODELS: Array<{ tag: string; note: string }> = [
+const RECOMMENDED_PROOFREAD_MODELS: Array<{ tag: string; note: string }> = [
   { tag: 'gemma4:e4b', note: 'Fast · 4B' },
   { tag: 'gemma4:e2b', note: 'Fastest · 2B' },
   { tag: 'gemma3:4b', note: 'Light · 4B' },
   { tag: 'gemma3:1b', note: 'Tiny · 1B' },
-  { tag: 'gemma4:12b', note: 'Deep · 12B' },
+  { tag: 'gemma4:12b', note: '12B' },
+];
+
+const RECOMMENDED_REWRITE_MODELS: Array<{ tag: string; note: string }> = [
+  { tag: 'gemma4:12b', note: 'Balanced · 12B' },
+  { tag: 'gemma4:26b', note: 'Deep · 26B' },
   { tag: 'gemma3:12b', note: '12B' },
-  { tag: 'qwen2.5:7b', note: '7B' },
+  { tag: 'gemma4:e4b', note: '4B' },
+  { tag: 'qwen2.5:14b', note: '14B' },
 ];
 
 const SHORTCUTS = [
+  { keys: 'Ctrl / Cmd + S', action: 'Save manuscript (updates local storage & linked file)' },
+  { keys: 'Ctrl / Cmd + Shift + S', action: 'Save As / Export (DOCX, ODT, PDF, EPUB, MD)' },
   { keys: 'Ctrl / Cmd + B', action: 'Bold' },
   { keys: 'Ctrl / Cmd + I', action: 'Italic' },
   { keys: 'Ctrl / Cmd + U', action: 'Underline' },
@@ -112,10 +124,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [activeTab, setActiveTab] = useState<'ai' | 'shortcuts' | 'desktop'>(initialTab);
   const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
   const [ollamaLoading, setOllamaLoading] = useState(false);
+  const [unloadingRam, setUnloadingRam] = useState(false);
   const [ollamaMessage, setOllamaMessage] = useState<string | null>(null);
   const [ollamaError, setOllamaError] = useState<string | null>(null);
 
   if (!isOpen) return null;
+
+  const handleFreeRamNow = async () => {
+    setUnloadingRam(true);
+    setOllamaError(null);
+    setOllamaMessage(null);
+    try {
+      const uniqueModels = Array.from(
+        new Set([settings.ollamaModel, settings.ollamaRewriteModel].filter(Boolean))
+      );
+      for (const modelTag of uniqueModels) {
+        await unloadOllamaModel(settings.ollamaBaseUrl, modelTag);
+      }
+      setOllamaMessage(
+        uniqueModels.length > 0
+          ? `Sent unload signal (keep_alive: 0) for ${uniqueModels.join(' & ')}. RAM freed.`
+          : 'No active model tags configured.'
+      );
+    } catch (err) {
+      setOllamaError(err instanceof Error ? err.message : 'Unable to unload models.');
+    } finally {
+      setUnloadingRam(false);
+    }
+  };
 
   const handleScanOllama = async () => {
     setOllamaLoading(true);
@@ -125,7 +161,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const models = await fetchOllamaModels(settings.ollamaBaseUrl);
       setOllamaModels(models);
       if (models.length === 0) {
-        setOllamaMessage('Connected to Ollama, but no models are pulled yet. Run "ollama pull gemma4:12b".');
+        setOllamaMessage('Connected to Ollama, but no models are pulled yet. Run "ollama pull gemma4:e4b".');
       } else {
         setOllamaMessage(`Connected. Found ${models.length} installed local model${models.length === 1 ? '' : 's'}.`);
       }
@@ -264,75 +300,179 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     borderColor: 'var(--border-subtle)',
                   }}
                 >
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="block space-y-1">
-                      <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        Ollama Server URL
-                      </span>
-                      <input
-                        type="url"
-                        value={settings.ollamaBaseUrl}
-                        onChange={(e) =>
-                          onUpdateSettings({ ...settings, ollamaBaseUrl: e.target.value })
-                        }
-                        className="w-full h-9 px-3 rounded border font-mono text-xs"
-                        style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-strong)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    </label>
+                  <label className="block space-y-1">
+                    <span className="block font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Ollama Server URL
+                    </span>
+                    <input
+                      type="url"
+                      value={settings.ollamaBaseUrl}
+                      onChange={(e) =>
+                        onUpdateSettings({ ...settings, ollamaBaseUrl: e.target.value })
+                      }
+                      className="w-full sm:w-80 h-9 px-3 rounded border font-mono text-xs"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </label>
 
-                    <label className="block space-y-1">
-                      <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        Active Local Model Tag (Swappable)
-                      </span>
-                      <input
-                        type="text"
-                        value={settings.ollamaModel}
-                        onChange={(e) =>
-                          onUpdateSettings({ ...settings, ollamaModel: e.target.value })
-                        }
-                        placeholder="gemma4:12b"
-                        className="w-full h-9 px-3 rounded border font-mono text-xs"
-                        style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-strong)',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                    </label>
-                  </div>
-
-                  <div>
-                    <p className="mb-1.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      Quick-select lightweight / fast or full local models (run <code className="font-mono">ollama pull &lt;tag&gt;</code> first):
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {RECOMMENDED_LOCAL_MODELS.map(({ tag, note }) => (
-                        <button
-                          key={tag}
-                          type="button"
-                          onClick={() => onUpdateSettings({ ...settings, ollamaModel: tag })}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border font-mono text-[11px] cursor-pointer"
+                  {/* Dual-Model Selection: Fast Proofread vs Capable Rewrite */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div
+                      className="space-y-2 p-3 rounded border"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      <label className="block space-y-1">
+                        <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          1. Real-Time Proofread Model (Fast)
+                        </span>
+                        <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          Used for spelling &amp; grammar while you type
+                        </span>
+                        <input
+                          type="text"
+                          value={settings.ollamaModel}
+                          onChange={(e) =>
+                            onUpdateSettings({ ...settings, ollamaModel: e.target.value })
+                          }
+                          placeholder="gemma4:e4b"
+                          className="w-full h-8 px-2.5 rounded border font-mono text-xs"
                           style={{
-                            backgroundColor:
-                              settings.ollamaModel === tag ? 'var(--accent)' : 'var(--bg-surface)',
-                            color:
-                              settings.ollamaModel === tag ? 'var(--accent-fg)' : 'var(--text-secondary)',
-                            borderColor:
-                              settings.ollamaModel === tag ? 'var(--accent)' : 'var(--border-subtle)',
+                            backgroundColor: 'var(--bg-sheet)',
+                            borderColor: 'var(--border-strong)',
+                            color: 'var(--text-primary)',
                           }}
-                        >
-                          <span>{tag}</span>
-                          <span className="opacity-70 text-[10px]">({note})</span>
-                        </button>
-                      ))}
+                        />
+                      </label>
+                      <div className="flex flex-wrap gap-1">
+                        {RECOMMENDED_PROOFREAD_MODELS.map(({ tag, note }) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => onUpdateSettings({ ...settings, ollamaModel: tag })}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[10px] cursor-pointer"
+                            style={{
+                              backgroundColor:
+                                settings.ollamaModel === tag ? 'var(--accent)' : 'var(--bg-elevated)',
+                              color:
+                                settings.ollamaModel === tag ? 'var(--accent-fg)' : 'var(--text-secondary)',
+                              borderColor:
+                                settings.ollamaModel === tag ? 'var(--accent)' : 'var(--border-subtle)',
+                            }}
+                          >
+                            <span>{tag}</span>
+                            <span className="opacity-70">({note})</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div
+                      className="space-y-2 p-3 rounded border"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      <label className="block space-y-1">
+                        <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          2. AI Rewrite Model (Capable)
+                        </span>
+                        <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          Used on demand when you request rewrites
+                        </span>
+                        <input
+                          type="text"
+                          value={settings.ollamaRewriteModel}
+                          onChange={(e) =>
+                            onUpdateSettings({ ...settings, ollamaRewriteModel: e.target.value })
+                          }
+                          placeholder="gemma4:12b"
+                          className="w-full h-8 px-2.5 rounded border font-mono text-xs"
+                          style={{
+                            backgroundColor: 'var(--bg-sheet)',
+                            borderColor: 'var(--border-strong)',
+                            color: 'var(--text-primary)',
+                          }}
+                        />
+                      </label>
+                      <div className="flex flex-wrap gap-1">
+                        {RECOMMENDED_REWRITE_MODELS.map(({ tag, note }) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => onUpdateSettings({ ...settings, ollamaRewriteModel: tag })}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[10px] cursor-pointer"
+                            style={{
+                              backgroundColor:
+                                settings.ollamaRewriteModel === tag ? 'var(--accent)' : 'var(--bg-elevated)',
+                              color:
+                                settings.ollamaRewriteModel === tag ? 'var(--accent-fg)' : 'var(--text-secondary)',
+                              borderColor:
+                                settings.ollamaRewriteModel === tag ? 'var(--accent)' : 'var(--border-subtle)',
+                            }}
+                          >
+                            <span>{tag}</span>
+                            <span className="opacity-70">({note})</span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                  {/* Single-Model RAM Swap Toggle for 16-18GB Apple Silicon Macs */}
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-3 p-3 rounded border"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: settings.autoUnloadOnModelSwap
+                        ? 'var(--accent)'
+                        : 'var(--border-subtle)',
+                    }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        Auto-Swap RAM Between Models (16–18GB Mac)
+                      </p>
+                      <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        Automatically unloads the idle model (<code className="font-mono">keep_alive: 0</code>)
+                        before loading the other so your 4B proofreader and 12B/26B rewriter never run in memory at the same time.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.autoUnloadOnModelSwap}
+                      onClick={() =>
+                        onUpdateSettings({
+                          ...settings,
+                          autoUnloadOnModelSwap: !settings.autoUnloadOnModelSwap,
+                        })
+                      }
+                      className="px-3 py-1 rounded text-xs font-semibold border cursor-pointer shrink-0"
+                      style={{
+                        backgroundColor: settings.autoUnloadOnModelSwap
+                          ? 'var(--accent)'
+                          : 'transparent',
+                        color: settings.autoUnloadOnModelSwap
+                          ? 'var(--accent-fg)'
+                          : 'var(--text-secondary)',
+                        borderColor: settings.autoUnloadOnModelSwap
+                          ? 'var(--accent)'
+                          : 'var(--border-strong)',
+                      }}
+                    >
+                      {settings.autoUnloadOnModelSwap ? 'On' : 'Off'}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <button
                       type="button"
                       onClick={handleScanOllama}
@@ -351,6 +491,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       )}
                       <span>Test Connection &amp; List Local Models</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={handleFreeRamNow}
+                      disabled={unloadingRam}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border font-medium cursor-pointer disabled:opacity-50"
+                      style={{
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-secondary)',
+                        backgroundColor: 'var(--bg-surface)',
+                      }}
+                    >
+                      {unloadingRam && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>Free RAM Now</span>
+                    </button>
                   </div>
 
                   {ollamaMessage && (
@@ -363,24 +518,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {ollamaModels.length > 0 && (
                     <div className="space-y-1.5">
                       <p className="font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        Installed on your machine:
+                        Installed on your machine (assign to Proofread or Rewrite):
                       </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {ollamaModels.map((m) => (
-                          <button
-                            key={m.name}
-                            type="button"
-                            onClick={() => onUpdateSettings({ ...settings, ollamaModel: m.name })}
-                            className="px-2.5 py-1 rounded border font-mono text-[11px] cursor-pointer"
-                            style={{
-                              borderColor: 'var(--border-strong)',
-                              backgroundColor: 'var(--bg-elevated)',
-                              color: 'var(--text-primary)',
-                            }}
-                          >
-                            {m.name}
-                          </button>
-                        ))}
+                      <div className="space-y-1.5">
+                        {ollamaModels.map((m) => {
+                          const isProofread = settings.ollamaModel === m.name;
+                          const isRewrite = settings.ollamaRewriteModel === m.name;
+                          return (
+                            <div
+                              key={m.name}
+                              className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded border"
+                              style={{
+                                borderColor: 'var(--border-subtle)',
+                                backgroundColor: 'var(--bg-elevated)',
+                              }}
+                            >
+                              <span className="font-mono text-[11px]" style={{ color: 'var(--text-primary)' }}>
+                                {m.name}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateSettings({ ...settings, ollamaModel: m.name })}
+                                  className="px-2 py-0.5 rounded border text-[10px] font-medium cursor-pointer"
+                                  style={{
+                                    backgroundColor: isProofread ? 'var(--accent)' : 'var(--bg-surface)',
+                                    color: isProofread ? 'var(--accent-fg)' : 'var(--text-secondary)',
+                                    borderColor: isProofread ? 'var(--accent)' : 'var(--border-strong)',
+                                  }}
+                                >
+                                  {isProofread ? '✓ Proofread' : 'Use for Proofread'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateSettings({ ...settings, ollamaRewriteModel: m.name })}
+                                  className="px-2 py-0.5 rounded border text-[10px] font-medium cursor-pointer"
+                                  style={{
+                                    backgroundColor: isRewrite ? 'var(--accent)' : 'var(--bg-surface)',
+                                    color: isRewrite ? 'var(--accent-fg)' : 'var(--text-secondary)',
+                                    borderColor: isRewrite ? 'var(--accent)' : 'var(--border-strong)',
+                                  }}
+                                >
+                                  {isRewrite ? '✓ Rewrite' : 'Use for Rewrite'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   )}

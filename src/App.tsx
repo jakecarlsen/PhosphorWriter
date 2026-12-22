@@ -30,6 +30,17 @@ import {
   selectLookbackWindow,
 } from './utils/documentLogic';
 import {
+  EXPORT_FORMATS,
+  buildExportPayload,
+  parseDocxBytesToHtml,
+  parseOdtBytesToHtml,
+  type ExportFormat,
+} from './utils/documentExport';
+import {
+  loadDocumentsFromIndexedDb,
+  saveDocumentsToIndexedDb,
+} from './utils/novelStorage';
+import {
   extractTextBlocks,
   extractTextWithPosMap,
   mapRawIssuesToWindowProseMirror,
@@ -45,6 +56,27 @@ import { RewritePromptBar, SideBySideRevisionPane } from './components/RewriteSt
 import { EditPassBar } from './components/EditPassBar';
 import { IssuePopover } from './components/IssuePopover';
 import { SettingsModal } from './components/SettingsModal';
+import { ExportSaveModal } from './components/ExportSaveModal';
+
+interface FileSystemWritableLike {
+  write: (data: Blob) => Promise<void>;
+  close: () => Promise<void>;
+}
+
+interface FileSystemFileHandleLike {
+  name: string;
+  createWritable: () => Promise<FileSystemWritableLike>;
+}
+
+interface SavePickerWindow extends Window {
+  showSaveFilePicker?: (options: {
+    suggestedName: string;
+    types: Array<{
+      description: string;
+      accept: Record<string, string[]>;
+    }>;
+  }) => Promise<FileSystemFileHandleLike>;
+}
 
 const STORAGE_DOCS_KEY = 'phosphorwrite_docs_v1';
 const STORAGE_PREFS_KEY = 'phosphorwrite_prefs_v1';
@@ -52,7 +84,9 @@ const STORAGE_PREFS_KEY = 'phosphorwrite_prefs_v1';
 const DEFAULT_AI_SETTINGS: AiSettings = {
   provider: 'cloud',
   ollamaBaseUrl: 'http://127.0.0.1:11434',
-  ollamaModel: 'gemma4:12b',
+  ollamaModel: 'gemma4:e4b',
+  ollamaRewriteModel: 'gemma4:12b',
+  autoUnloadOnModelSwap: true,
   cloudModel: 'gemini-helium',
   autoCheckDelayMs: 2500,
   crtScanlines: true,
@@ -141,10 +175,16 @@ export default function App() {
   const [rewriteAllowed, setRewriteAllowed] = useState<boolean>(false);
   const [rewritePrompt, setRewritePrompt] = useState<string>('');
   const [rewriteLoading, setRewriteLoading] = useState<boolean>(false);
+  const [rewriteStatusMessage, setRewriteStatusMessage] = useState<string | null>(null);
   const [rewriteError, setRewriteError] = useState<string | null>(null);
   const [rewriteResult, setRewriteResult] = useState<RewriteResult | null>(null);
   const [rewriteSelectionRange, setRewriteSelectionRange] = useState<{ from: number; to: number } | null>(null);
   const [copiedRevision, setCopiedRevision] = useState<boolean>(false);
+
+  // Save & Multi-Format Export state
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
+  const [linkedFileNames, setLinkedFileNames] = useState<Record<string, string>>({});
 
   // Live outline, metrics, and windowed proofread state
   const [flatHeadings, setFlatHeadings] = useState<FlatHeading[]>([]);
@@ -181,8 +221,12 @@ export default function App() {
   // Refs to avoid stale closures inside TipTap callbacks and debounced timers
   const activeDocIdRef = useRef(activeDocId);
   activeDocIdRef.current = activeDocId;
+  const documentsRef = useRef(documents);
+  documentsRef.current = documents;
   const proofreadEnabledRef = useRef(proofreadEnabled);
   proofreadEnabledRef.current = proofreadEnabled;
+  const rewriteLoadingRef = useRef(rewriteLoading);
+  rewriteLoadingRef.current = rewriteLoading;
   const aiSettingsRef = useRef(aiSettings);
   aiSettingsRef.current = aiSettings;
   const editPassActiveRef = useRef(editPassActive);
@@ -195,8 +239,13 @@ export default function App() {
   const dismissedKeysRef = useRef<Set<string>>(new Set());
   const proofreadTimerRef = useRef<number | null>(null);
   const editPassFollowTimerRef = useRef<number | null>(null);
+  const saveIndicatorTimerRef = useRef<number | null>(null);
   const proofreadReqIdRef = useRef<number>(0);
   const isSwitchingDocRef = useRef<boolean>(false);
+  const idbHydratedRef = useRef<boolean>(false);
+  const linkedFileHandlesRef = useRef<
+    Map<string, { handle: FileSystemFileHandleLike; format: ExportFormat; name: string }>
+  >(new Map());
 
   // Apply visual theme attributes on <html>
   useEffect(() => {
@@ -207,12 +256,13 @@ export default function App() {
     );
   }, [theme, aiSettings.crtScanlines]);
 
-  // Persist documents & preferences locally
+  // Persist documents continuously to IndexedDB (300+ page safe) and best-effort localStorage
   useEffect(() => {
+    void saveDocumentsToIndexedDb(documents);
     try {
       localStorage.setItem(STORAGE_DOCS_KEY, JSON.stringify(documents));
     } catch {
-      // ignore storage quota issues
+      // IndexedDB handles large manuscripts beyond localStorage's ~5MB quota
     }
   }, [documents]);
 
@@ -375,6 +425,32 @@ export default function App() {
     setActiveHeadingId(findActiveHeadingId(headings, editor.state.selection.from));
   }, [editor]);
 
+  // Hydrate larger manuscripts from IndexedDB on initial mount if newer than localStorage
+  useEffect(() => {
+    if (!editor || idbHydratedRef.current) return;
+    idbHydratedRef.current = true;
+    let cancelled = false;
+    void loadDocumentsFromIndexedDb().then((storedDocs) => {
+      if (cancelled || !storedDocs || storedDocs.length === 0 || editor.isDestroyed) return;
+      const currentDocs = documentsRef.current;
+      const storedLatest = Math.max(...storedDocs.map((d) => d.updatedAt || 0));
+      const currentLatest = Math.max(...currentDocs.map((d) => d.updatedAt || 0));
+      if (storedLatest > currentLatest) {
+        isSwitchingDocRef.current = true;
+        setDocuments(storedDocs);
+        const match = storedDocs.find((d) => d.id === activeDocIdRef.current) ?? storedDocs[0];
+        setActiveDocId(match.id);
+        editor.commands.setContent(match.contentHtml, { emitUpdate: true });
+        window.setTimeout(() => {
+          isSwitchingDocRef.current = false;
+        }, 0);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [editor]);
+
   // Push proofread decoration state (underlines + Edit Pass window rail) into ProseMirror
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -392,6 +468,8 @@ export default function App() {
   const runProofreadWindow = useCallback(
     async (windowSel: ProofreadWindowSelection | null) => {
       if (!editor || editor.isDestroyed || !proofreadEnabledRef.current) return;
+      // Never compete with an active rewrite model in unified RAM
+      if (rewriteLoadingRef.current) return;
       if (!windowSel || windowSel.text.trim().length < 8) {
         setProofreadStatus('idle');
         setProofreadError(null);
@@ -543,7 +621,7 @@ export default function App() {
       return;
     }
 
-    if (settingsOpen || aiSettings.autoCheckDelayMs <= 0) return;
+    if (settingsOpen || exportModalOpen || rewriteLoading || aiSettings.autoCheckDelayMs <= 0) return;
 
     proofreadTimerRef.current = window.setTimeout(() => {
       runProofread();
@@ -558,6 +636,8 @@ export default function App() {
     plainText,
     proofreadEnabled,
     settingsOpen,
+    exportModalOpen,
+    rewriteLoading,
     aiSettings.provider,
     aiSettings.ollamaModel,
     aiSettings.cloudModel,
@@ -646,11 +726,26 @@ export default function App() {
     );
   };
 
-  // Import & Export handlers
+  // Import (.docx, .odt, .md, .txt, .html), Save (Ctrl/Cmd+S), and Save As / Export
   const handleImportFile = async (file: File) => {
-    const text = await file.text();
-    const isHtml = /\.html?$/i.test(file.name);
-    const contentHtml = isHtml ? sanitizeHtmlForEditor(text) : markdownToHtml(text);
+    const lowerName = file.name.toLowerCase();
+    let contentHtml = '<p></p>';
+    try {
+      if (lowerName.endsWith('.docx')) {
+        const buffer = await file.arrayBuffer();
+        contentHtml = await parseDocxBytesToHtml(buffer);
+      } else if (lowerName.endsWith('.odt')) {
+        const buffer = await file.arrayBuffer();
+        contentHtml = await parseOdtBytesToHtml(buffer);
+      } else {
+        const text = await file.text();
+        const isHtml = /\.html?$/i.test(file.name);
+        contentHtml = isHtml ? sanitizeHtmlForEditor(text) : markdownToHtml(text);
+      }
+    } catch {
+      return;
+    }
+
     const title = file.name.replace(/\.[^.]+$/, '') || 'Imported Document';
     const imported: WriterDocument = {
       id: `doc-${Date.now()}`,
@@ -673,17 +768,108 @@ export default function App() {
     }
   };
 
-  const handleExportMarkdown = () => {
-    const md = htmlToMarkdown(activeDoc.contentHtml);
-    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+  const triggerSavedIndicator = useCallback(() => {
+    setSaveStatus('saved');
+    if (saveIndicatorTimerRef.current) {
+      window.clearTimeout(saveIndicatorTimerRef.current);
+    }
+    saveIndicatorTimerRef.current = window.setTimeout(() => {
+      setSaveStatus('idle');
+    }, 1800);
+  }, []);
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const safeName = (activeDoc.title || 'document').replace(/[^a-z0-9-_ ]/gi, '').trim() || 'document';
-    a.download = `${safeName}.md`;
+    a.download = filename;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+
+  const handleSaveDocument = useCallback(async () => {
+    const currentDocs = documentsRef.current;
+    const doc = currentDocs.find((d) => d.id === activeDocIdRef.current) ?? currentDocs[0];
+    if (!doc) return;
+
+    setSaveStatus('saving');
+    await saveDocumentsToIndexedDb(currentDocs);
+    try {
+      localStorage.setItem(STORAGE_DOCS_KEY, JSON.stringify(currentDocs));
+    } catch {
+      // IndexedDB holds large manuscripts
+    }
+
+    // If user previously linked a file on disk via Save As, overwrite it seamlessly
+    const linked = linkedFileHandlesRef.current.get(doc.id);
+    if (linked) {
+      try {
+        const payload = await buildExportPayload(linked.format, doc.title, doc.contentHtml);
+        const writable = await linked.handle.createWritable();
+        await writable.write(payload.blob);
+        await writable.close();
+      } catch {
+        // Handle may have been revoked; clear link silently while keeping IndexedDB save
+        linkedFileHandlesRef.current.delete(doc.id);
+        setLinkedFileNames((prev) => {
+          const next = { ...prev };
+          delete next[doc.id];
+          return next;
+        });
+      }
+    }
+
+    triggerSavedIndicator();
+  }, [triggerSavedIndicator]);
+
+  const handleExportDocument = useCallback(
+    async (format: ExportFormat, customFilename: string) => {
+      const currentDocs = documentsRef.current;
+      const doc = currentDocs.find((d) => d.id === activeDocIdRef.current) ?? currentDocs[0];
+      if (!doc) return;
+
+      const payload = await buildExportPayload(format, customFilename || doc.title, doc.contentHtml);
+      const formatMeta = EXPORT_FORMATS.find((f) => f.id === format) ?? EXPORT_FORMATS[0];
+      const pickerWin = window as SavePickerWindow;
+
+      if (typeof pickerWin.showSaveFilePicker === 'function') {
+        try {
+          const handle = await pickerWin.showSaveFilePicker({
+            suggestedName: payload.filename,
+            types: [
+              {
+                description: formatMeta.label,
+                accept: { [formatMeta.mimeType.split(';')[0]]: [formatMeta.extension] },
+              },
+            ],
+          });
+          const writable = await handle.createWritable();
+          await writable.write(payload.blob);
+          await writable.close();
+          linkedFileHandlesRef.current.set(doc.id, {
+            handle,
+            format,
+            name: handle.name || payload.filename,
+          });
+          setLinkedFileNames((prev) => ({ ...prev, [doc.id]: handle.name || payload.filename }));
+          triggerSavedIndicator();
+          return;
+        } catch (err) {
+          // User explicitly cancelled the native save dialog
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            throw err;
+          }
+          // Fall back to standard file download when inside iframe / restricted context
+        }
+      }
+
+      triggerBlobDownload(payload.blob, payload.filename);
+      triggerSavedIndicator();
+    },
+    [triggerSavedIndicator]
+  );
 
   // Apply or ignore individual proofread issue
   const handleApplyIssue = (issue: ProseMirrorIssueRange) => {
@@ -722,12 +908,26 @@ export default function App() {
       return;
     }
 
+    // Cancel any queued proofread timer so proofread model doesn't collide with rewrite model in RAM
+    if (proofreadTimerRef.current) {
+      window.clearTimeout(proofreadTimerRef.current);
+      proofreadTimerRef.current = null;
+    }
+
+    rewriteLoadingRef.current = true;
     setRewriteLoading(true);
+    setRewriteStatusMessage(
+      aiSettings.provider === 'ollama'
+        ? `Preparing ${aiSettings.ollamaRewriteModel || aiSettings.ollamaModel}...`
+        : 'Revising...'
+    );
     setRewriteError(null);
     setRewriteSelectionRange(usingSelection ? { from, to } : null);
 
     try {
-      const response = await rewriteText(sourceText, instructions, aiSettings);
+      const response = await rewriteText(sourceText, instructions, aiSettings, (status) => {
+        setRewriteStatusMessage(status);
+      });
       setRewriteResult({
         originalText: sourceText,
         instructions,
@@ -741,7 +941,9 @@ export default function App() {
     } catch (err) {
       setRewriteError(err instanceof Error ? err.message : 'Unable to generate revision.');
     } finally {
+      rewriteLoadingRef.current = false;
       setRewriteLoading(false);
+      setRewriteStatusMessage(null);
     }
   };
 
@@ -872,12 +1074,19 @@ export default function App() {
           setLinkBarOpen(false);
           setSelectedIssueId(null);
           if (settingsOpen) setSettingsOpen(false);
+          if (exportModalOpen) setExportModalOpen(false);
         }
         return;
       }
 
       const key = e.key.toLowerCase();
-      if (key === 'f' && !e.shiftKey) {
+      if (key === 's' && !e.shiftKey) {
+        e.preventDefault();
+        void handleSaveDocument();
+      } else if (key === 's' && e.shiftKey) {
+        e.preventDefault();
+        setExportModalOpen(true);
+      } else if (key === 'f' && !e.shiftKey) {
         e.preventDefault();
         setFindOpen((prev) => !prev);
       } else if (key === 'f' && e.shiftKey) {
@@ -913,7 +1122,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editor, settingsOpen, handleToggleEditPass]);
+  }, [editor, settingsOpen, exportModalOpen, handleToggleEditPass, handleSaveDocument]);
 
   const outlineTree = useMemo(() => buildOutlineTree(flatHeadings), [flatHeadings]);
   const metrics = useMemo(() => computeMetrics(plainText), [plainText]);
@@ -945,6 +1154,11 @@ export default function App() {
 
   const activeModelName =
     aiSettings.provider === 'ollama' ? aiSettings.ollamaModel : aiSettings.cloudModel;
+  const activeRewriteModelName =
+    aiSettings.provider === 'ollama'
+      ? aiSettings.ollamaRewriteModel || aiSettings.ollamaModel
+      : aiSettings.cloudModel;
+  const activeLinkedFileName = linkedFileNames[activeDoc.id] ?? null;
 
   return (
     <div
@@ -957,12 +1171,17 @@ export default function App() {
           documents={documents}
           activeDocId={activeDoc.id}
           outlineOpen={outlineOpen}
+          saveStatus={saveStatus}
+          linkedFileName={activeLinkedFileName}
           onToggleOutline={() => setOutlineOpen((o) => !o)}
           onSelectDoc={handleSelectDoc}
           onCreateDoc={handleCreateDoc}
           onCloseDoc={handleCloseDoc}
           onImportFile={handleImportFile}
-          onExportMarkdown={handleExportMarkdown}
+          onSaveDocument={() => {
+            void handleSaveDocument();
+          }}
+          onOpenExportModal={() => setExportModalOpen(true)}
           onPrint={() => window.print()}
           onOpenSettings={() => {
             setSettingsInitialTab('ai');
@@ -1055,7 +1274,9 @@ export default function App() {
         <RewritePromptBar
           prompt={rewritePrompt}
           scope={hasSelection ? 'selection' : 'document'}
+          rewriteModelName={activeRewriteModelName}
           isGenerating={rewriteLoading}
+          statusMessage={rewriteStatusMessage}
           error={rewriteError}
           onChangePrompt={setRewritePrompt}
           onRunRewrite={handleRunRewrite}
@@ -1302,6 +1523,16 @@ export default function App() {
             setSelectedIssueId(issues[0].id);
           }
         }}
+      />
+
+      {/* Save As & Multi-Format Export Modal (DOCX, ODT, PDF, EPUB, MD) */}
+      <ExportSaveModal
+        isOpen={exportModalOpen}
+        documentTitle={activeDoc.title}
+        wordCount={metrics.words}
+        linkedFileName={activeLinkedFileName}
+        onExport={handleExportDocument}
+        onClose={() => setExportModalOpen(false)}
       />
 
       {/* AI Model Settings, Shortcuts & Cross-Platform Build Guide Modal */}

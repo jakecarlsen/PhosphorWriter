@@ -13,7 +13,9 @@ import { ACTIONABLE_REWRITE_PRESET } from '../utils/documentLogic';
 interface RewritePromptBarProps {
   prompt: string;
   scope: 'document' | 'selection';
+  rewriteModelName?: string;
   isGenerating: boolean;
+  statusMessage?: string | null;
   error: string | null;
   onChangePrompt: (value: string) => void;
   onRunRewrite: (instructionsOverride?: string) => void;
@@ -23,7 +25,9 @@ interface RewritePromptBarProps {
 export const RewritePromptBar: React.FC<RewritePromptBarProps> = ({
   prompt,
   scope,
+  rewriteModelName,
   isGenerating,
+  statusMessage,
   error,
   onChangePrompt,
   onRunRewrite,
@@ -59,6 +63,14 @@ export const RewritePromptBar: React.FC<RewritePromptBarProps> = ({
             <span style={{ color: 'var(--text-secondary)' }}>
               Target: {scope === 'selection' ? 'Highlighted selection' : 'Entire document'}
             </span>
+            {rewriteModelName && (
+              <>
+                <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>·</span>
+                <span className="font-mono" style={{ color: 'var(--text-secondary)' }}>
+                  Model: {rewriteModelName}
+                </span>
+              </>
+            )}
             <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>·</span>
             <span style={{ color: 'var(--text-muted)' }}>
               Original text stays untouched until you apply changes
@@ -131,6 +143,12 @@ export const RewritePromptBar: React.FC<RewritePromptBarProps> = ({
             </button>
           </div>
         </form>
+
+        {isGenerating && statusMessage && (
+          <p className="text-xs font-mono" style={{ color: 'var(--accent)' }}>
+            {statusMessage}
+          </p>
+        )}
 
         {error && (
           <p role="alert" className="text-xs" style={{ color: 'var(--danger)' }}>

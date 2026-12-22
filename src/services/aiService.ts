@@ -81,12 +81,91 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
+/**
+ * Tracks the last Ollama model loaded by PhosphorWrite so switching between a fast
+ * proofread model (e.g. gemma4:e4b) and a larger rewrite model (e.g. gemma4:12b / 26b)
+ * cleanly unloads the idle model first (`keep_alive: 0`) to stay safely within 18GB RAM.
+ */
+let activeOllamaModelInMemory: string | null = null;
+
+export async function unloadOllamaModel(rawBaseUrl: string, model: string): Promise<void> {
+  const trimmed = (model || '').trim();
+  if (!trimmed) return;
+  const baseUrl = normalizeOllamaBaseUrl(rawBaseUrl);
+  const inTauri = isTauriRuntime();
+
+  if (!inTauri) {
+    const proxyResp = await fetch('/api/ollama/unload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ baseUrl, model: trimmed }),
+    }).catch(() => null);
+    if (proxyResp && proxyResp.ok) {
+      if (activeOllamaModelInMemory === trimmed) {
+        activeOllamaModelInMemory = null;
+      }
+      return;
+    }
+  }
+
+  await fetch(`${baseUrl}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: trimmed,
+      prompt: '',
+      stream: false,
+      keep_alive: 0,
+    }),
+  }).catch(() => null);
+
+  if (activeOllamaModelInMemory === trimmed) {
+    activeOllamaModelInMemory = null;
+  }
+}
+
+async function ensureSingleOllamaModelLoaded(
+  rawBaseUrl: string,
+  targetModel: string,
+  alternateModel: string | null,
+  autoUnload: boolean,
+  onStatus?: (message: string) => void
+): Promise<void> {
+  const target = targetModel.trim();
+  if (!autoUnload) {
+    activeOllamaModelInMemory = target;
+    return;
+  }
+
+  // Already active in RAM — zero swap overhead while typing continuously
+  if (activeOllamaModelInMemory === target) {
+    return;
+  }
+
+  const modelsToEvict = new Set<string>();
+  if (activeOllamaModelInMemory && activeOllamaModelInMemory !== target) {
+    modelsToEvict.add(activeOllamaModelInMemory);
+  }
+  const alt = (alternateModel || '').trim();
+  if (alt && alt !== target) {
+    modelsToEvict.add(alt);
+  }
+
+  for (const oldModel of modelsToEvict) {
+    onStatus?.(`Unloading ${oldModel} to free RAM for ${target}...`);
+    await unloadOllamaModel(rawBaseUrl, oldModel);
+  }
+
+  activeOllamaModelInMemory = target;
+}
+
 async function callOllamaChat(
   rawBaseUrl: string,
   model: string,
   messages: Array<{ role: 'system' | 'user'; content: string }>,
   format?: 'json',
-  options?: { temperature?: number }
+  options?: { temperature?: number },
+  keepAlive?: string | number
 ): Promise<string> {
   const baseUrl = normalizeOllamaBaseUrl(rawBaseUrl);
   const inTauri = isTauriRuntime();
@@ -94,7 +173,14 @@ async function callOllamaChat(
   // Only attempt the local Express bridge when running in the hosted web app
   let proxyErrorMsg: string | null = null;
   if (!inTauri) {
-    const payload = { baseUrl, model, messages, format };
+    const payload = {
+      baseUrl,
+      model,
+      messages,
+      format,
+      ...(options ? { options } : {}),
+      ...(keepAlive !== undefined ? { keep_alive: keepAlive } : {}),
+    };
     const proxyResp = await fetch('/api/ollama/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -123,6 +209,7 @@ async function callOllamaChat(
         stream: false,
         ...(format ? { format } : {}),
         ...(options ? { options } : {}),
+        ...(keepAlive !== undefined ? { keep_alive: keepAlive } : {}),
       }),
     });
     const { data, rawText } = await readJsonResponse<{
@@ -230,7 +317,8 @@ export async function fetchOllamaModels(rawBaseUrl: string): Promise<OllamaModel
 
 export async function proofreadText(
   text: string,
-  settings: AiSettings
+  settings: AiSettings,
+  onStatus?: (message: string) => void
 ): Promise<ProofreadResponse> {
   const charBudget = Math.max(400, settings.maxWindowChars || 3000);
   const chunk = text.slice(0, charBudget);
@@ -264,6 +352,15 @@ export async function proofreadText(
     };
   }
 
+  // If a heavier rewrite model (e.g. 12B / 26B) was loaded, unload it first before loading proofread model
+  await ensureSingleOllamaModelLoaded(
+    settings.ollamaBaseUrl,
+    settings.ollamaModel,
+    settings.ollamaRewriteModel,
+    settings.autoUnloadOnModelSwap,
+    onStatus
+  );
+
   // Concise copyedit prompt tuned for fast lightweight local Gemma models (e2b / e4b / 4b / 12b)
   const systemPrompt =
     'Strict copyeditor: flag ONLY clear spelling and grammar errors. Never rewrite style or voice. ' +
@@ -278,7 +375,8 @@ export async function proofreadText(
       { role: 'user', content: `Proofread ONLY this excerpt:\n\n${chunk}` },
     ],
     'json',
-    { temperature: 0.1 }
+    { temperature: 0.1 },
+    '3m'
   );
 
   const parsed = extractJsonObject(content);
@@ -292,7 +390,8 @@ export async function proofreadText(
 export async function rewriteText(
   text: string,
   instructions: string,
-  settings: AiSettings
+  settings: AiSettings,
+  onStatus?: (message: string) => void
 ): Promise<RewriteApiResponse> {
   if (settings.provider === 'cloud') {
     if (isTauriRuntime()) {
@@ -321,7 +420,20 @@ export async function rewriteText(
     };
   }
 
-  // Local Ollama rewriting
+  const rewriteModel = (settings.ollamaRewriteModel || '').trim() || settings.ollamaModel;
+
+  // Unload the lightweight proofread model first so 12B / 26B fits cleanly in 18GB Apple Silicon RAM
+  await ensureSingleOllamaModelLoaded(
+    settings.ollamaBaseUrl,
+    rewriteModel,
+    settings.ollamaModel,
+    settings.autoUnloadOnModelSwap,
+    onStatus
+  );
+
+  onStatus?.(`Revising with ${rewriteModel}...`);
+
+  // Local Ollama rewriting using the dedicated more capable model
   const systemPrompt =
     'You are an executive writing editor. Revise the user text strictly according to their instructions while preserving all factual details. ' +
     'Use clean semantic HTML (<h2>, <h3>, <p>, <ul>, <li>, <strong>, <em>) to make key actions scannable and bold important deadlines or owners. ' +
@@ -329,12 +441,14 @@ export async function rewriteText(
 
   const content = await callOllamaChat(
     settings.ollamaBaseUrl,
-    settings.ollamaModel,
+    rewriteModel,
     [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: `Instructions:\n${instructions}\n\nOriginal text:\n${text.slice(0, 18000)}` },
     ],
-    'json'
+    'json',
+    { temperature: 0.35 },
+    '2m'
   );
 
   const parsed = extractJsonObject(content);
@@ -343,15 +457,15 @@ export async function rewriteText(
       revisedHtml: sanitizeHtmlForEditor(parsed.revisedHtml),
       changesSummary: Array.isArray(parsed.changesSummary)
         ? (parsed.changesSummary as string[]).map(String)
-        : ['Revised using local Ollama model'],
-      modelUsed: settings.ollamaModel,
+        : [`Revised using ${rewriteModel}`],
+      modelUsed: rewriteModel,
     };
   }
 
   // Graceful fallback if local model emitted Markdown instead of JSON
   return {
     revisedHtml: sanitizeHtmlForEditor(markdownToHtml(content)),
-    changesSummary: ['Revised using local Ollama model'],
-    modelUsed: settings.ollamaModel,
+    changesSummary: [`Revised using ${rewriteModel}`],
+    modelUsed: rewriteModel,
   };
 }

@@ -1,9 +1,11 @@
 import React, { useRef } from 'react';
 import {
+  Check,
   Download,
   PanelLeft,
   Plus,
   Printer,
+  Save,
   Settings,
   Upload,
   X,
@@ -15,12 +17,15 @@ interface TopBarProps {
   documents: WriterDocument[];
   activeDocId: string;
   outlineOpen: boolean;
+  saveStatus: 'idle' | 'saving' | 'saved';
+  linkedFileName?: string | null;
   onToggleOutline: () => void;
   onSelectDoc: (id: string) => void;
   onCreateDoc: () => void;
   onCloseDoc: (id: string) => void;
   onImportFile: (file: File) => void;
-  onExportMarkdown: () => void;
+  onSaveDocument: () => void;
+  onOpenExportModal: () => void;
   onPrint: () => void;
   onOpenSettings: () => void;
 }
@@ -29,12 +34,15 @@ export const TopBar: React.FC<TopBarProps> = ({
   documents,
   activeDocId,
   outlineOpen,
+  saveStatus,
+  linkedFileName,
   onToggleOutline,
   onSelectDoc,
   onCreateDoc,
   onCloseDoc,
   onImportFile,
-  onExportMarkdown,
+  onSaveDocument,
+  onOpenExportModal,
   onPrint,
   onOpenSettings,
 }) => {
@@ -50,7 +58,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header
-      className="no-print flex items-center justify-between gap-4 border-b px-3 sm:px-4 h-12 shrink-0 select-none"
+      className="no-print flex items-center justify-between gap-3 border-b px-3 sm:px-4 h-12 shrink-0 select-none"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-subtle)',
@@ -149,7 +157,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".md,.markdown,.txt,.html,.htm"
+          accept=".docx,.odt,.md,.markdown,.txt,.html,.htm"
           onChange={handleFileChange}
           className="hidden"
           aria-hidden="true"
@@ -158,8 +166,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           onClick={() => fileInputRef.current?.click()}
           aria-label="Import document"
-          title="Import Markdown, Text, or HTML"
-          className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          title="Import Word (.docx), LibreOffice (.odt), Markdown, Text, or HTML"
+          className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{ color: 'var(--text-secondary)', outlineColor: 'var(--accent)' }}
         >
           <Upload className="w-3.5 h-3.5" />
@@ -167,21 +175,46 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
         <button
           type="button"
-          onClick={onExportMarkdown}
-          aria-label="Export Markdown"
-          title="Export as Markdown (.md)"
-          className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          onClick={onSaveDocument}
+          aria-label="Save document"
+          title={
+            linkedFileName
+              ? `Save to ${linkedFileName} & local storage (Ctrl/Cmd+S)`
+              : 'Save manuscript to local storage (Ctrl/Cmd+S)'
+          }
+          className="inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          style={{
+            color: saveStatus === 'saved' ? 'var(--accent)' : 'var(--text-secondary)',
+            backgroundColor: saveStatus === 'saved' ? 'var(--accent-soft)' : 'transparent',
+            outlineColor: 'var(--accent)',
+          }}
+        >
+          {saveStatus === 'saved' ? (
+            <Check className="w-3.5 h-3.5" />
+          ) : (
+            <Save className="w-3.5 h-3.5" />
+          )}
+          <span className="hidden md:inline">
+            {saveStatus === 'saved' ? 'Saved' : 'Save'}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenExportModal}
+          aria-label="Save As or Export document"
+          title="Save As / Export as Word (.docx), LibreOffice (.odt), PDF, EPUB, or Markdown (Ctrl/Cmd+Shift+S)"
+          className="inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{ color: 'var(--text-secondary)', outlineColor: 'var(--accent)' }}
         >
           <Download className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">Export</span>
+          <span className="hidden lg:inline">Save As</span>
         </button>
         <button
           type="button"
           onClick={onPrint}
           aria-label="Print document"
           title="Print (Ctrl/Cmd+P)"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+          className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
           style={{ color: 'var(--text-secondary)', outlineColor: 'var(--accent)' }}
         >
           <Printer className="w-3.5 h-3.5" />

@@ -207,10 +207,34 @@ async function createServer() {
     }
   });
 
+  app.post('/api/ollama/unload', async (req, res) => {
+    try {
+      const baseUrl = validateLocalOllamaUrl(req.body?.baseUrl);
+      const { model } = req.body ?? {};
+      if (typeof model !== 'string' || !model.trim()) {
+        return res.status(400).json({ error: 'Specify an Ollama model name to unload.' });
+      }
+      const upstream = await fetch(`${baseUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: model.trim(),
+          prompt: '',
+          stream: false,
+          keep_alive: 0,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      return res.json({ unloaded: upstream.ok, model: model.trim() });
+    } catch {
+      return res.json({ unloaded: false });
+    }
+  });
+
   app.post('/api/ollama/chat', async (req, res) => {
     try {
       const baseUrl = validateLocalOllamaUrl(req.body?.baseUrl);
-      const { model, messages, format } = req.body ?? {};
+      const { model, messages, format, options, keep_alive } = req.body ?? {};
       if (typeof model !== 'string' || !model.trim()) {
         return res.status(400).json({ error: 'Specify an Ollama model name (e.g. gemma4:12b).' });
       }
@@ -222,8 +246,10 @@ async function createServer() {
           messages,
           stream: false,
           ...(format ? { format } : {}),
+          ...(options ? { options } : {}),
+          ...(keep_alive !== undefined ? { keep_alive } : {}),
         }),
-        signal: AbortSignal.timeout(90000),
+        signal: AbortSignal.timeout(180000),
       });
       if (!upstream.ok) {
         const text = await upstream.text();
