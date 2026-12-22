@@ -71,6 +71,7 @@ import {
   proofreadPluginKey,
 } from './extensions/proofreadPlugin';
 import { ParagraphIndent } from './extensions/paragraphIndent';
+import { PageBreak } from './extensions/pageBreak';
 import {
   ResizableImage,
   readImageFileAsDataUrl,
@@ -87,6 +88,12 @@ import {
   getPageLayoutPx,
   normalizePageSetup,
 } from './utils/pageSetupLogic';
+import {
+  computePaginationLayout,
+  normalizeExternalPageBreaksHtml,
+  type MeasuredBlock,
+  type PaginationSummary,
+} from './utils/paginationLogic';
 import { isTauriRuntime, proofreadText, rewriteText } from './services/aiService';
 import { TopBar } from './components/TopBar';
 import { FormatToolbar } from './components/FormatToolbar';
@@ -305,6 +312,14 @@ export default function App() {
   const linkedFileHandlesRef = useRef<Map<string, FileSystemFileHandleLike>>(new Map());
 
   const [crtWarmupPulse, setCrtWarmupPulse] = useState<boolean>(false);
+  const editorHostRef = useRef<HTMLDivElement | null>(null);
+  const [paginationSummary, setPaginationSummary] = useState<PaginationSummary>(() => ({
+    totalPages: 1,
+    contentHeightPx: 864,
+    autoBreaks: [],
+    manualBreakPages: [],
+    manualBreakCount: 0,
+  }));
   const themeRef = useRef<ThemeMode>(theme);
   themeRef.current = theme;
   const prevThemeRef = useRef<ThemeMode>(theme);
@@ -399,6 +414,7 @@ export default function App() {
         types: ['heading', 'paragraph'],
       }),
       ParagraphIndent,
+      PageBreak,
       Highlight,
       ResizableImage.configure({
         allowBase64: true,
@@ -424,6 +440,7 @@ export default function App() {
         spellcheck: 'false',
         'aria-label': 'Document editor',
       },
+      transformPastedHTML: (html) => normalizeExternalPageBreaksHtml(html),
       handlePaste: (view, event) => {
         const items = Array.from(event.clipboardData?.items ?? []);
         const imageItem = items.find((item) => item.type.startsWith('image/'));
@@ -637,6 +654,75 @@ export default function App() {
     setFlatHeadings(headings);
     setActiveHeadingId(findActiveHeadingId(headings, editor.state.selection.from));
   }, [editor]);
+
+  // Recompute live automatic & manual page break markers when in Paged View
+  useEffect(() => {
+    if (!editor || !printLayout) {
+      return;
+    }
+
+    let rafId: number | null = null;
+
+    const measurePagination = () => {
+      const hostEl = editorHostRef.current;
+      const pmEl = hostEl?.querySelector('.ProseMirror') as HTMLElement | null;
+      if (!hostEl || !pmEl) return;
+
+      const hostTop = hostEl.getBoundingClientRect().top;
+      const blocks: MeasuredBlock[] = [];
+      for (const child of Array.from(pmEl.children)) {
+        const el = child as HTMLElement;
+        const rect = el.getBoundingClientRect();
+        blocks.push({
+          top: rect.top - hostTop,
+          height: rect.height,
+          isManualBreak:
+            el.getAttribute('data-type') === 'page-break' || el.classList.contains('pw-page-break'),
+        });
+      }
+
+      const next = computePaginationLayout(blocks, activePageSetup);
+      setPaginationSummary((prev) => {
+        if (
+          prev.totalPages === next.totalPages &&
+          prev.manualBreakCount === next.manualBreakCount &&
+          prev.contentHeightPx === next.contentHeightPx &&
+          prev.autoBreaks.length === next.autoBreaks.length &&
+          prev.autoBreaks.every(
+            (b, i) =>
+              b.yPx === next.autoBreaks[i]?.yPx && b.pageNumber === next.autoBreaks[i]?.pageNumber
+          )
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+
+    const scheduleMeasure = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        measurePagination();
+      });
+    };
+
+    scheduleMeasure();
+    editor.on('update', scheduleMeasure);
+
+    const pmEl = editorHostRef.current?.querySelector('.ProseMirror');
+    let observer: ResizeObserver | null = null;
+    if (pmEl && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(scheduleMeasure);
+      observer.observe(pmEl);
+    }
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      editor.off('update', scheduleMeasure);
+      observer?.disconnect();
+    };
+  }, [editor, printLayout, activePageSetup, fontChoice, activeDoc.id]);
 
   // Hydrate larger manuscripts from IndexedDB on initial mount if newer than localStorage
   useEffect(() => {
@@ -1825,7 +1911,7 @@ export default function App() {
           hasCustomIndent={hasNonZeroIndent(activeParagraphIndent)}
           onChangeTheme={setTheme}
           onChangeFont={setFontChoice}
-          onTogglePrintLayout={() => setPrintLayout((p) => !p)}
+          onSetPrintLayout={(paged) => setPrintLayout(paged)}
           onOpenPageSetup={() => setPageSetupModalOpen(true)}
           onToggleFocusMode={() => setFocusMode((f) => !f)}
           onToggleProofread={() => setProofreadEnabled((p) => !p)}
@@ -1840,6 +1926,7 @@ export default function App() {
             });
           }}
           onToggleFind={() => setFindOpen((f) => !f)}
+          onInsertPageBreak={() => editor?.chain().focus().insertPageBreak().run()}
           onRequestInsertLink={handleRequestInsertLink}
           onOpenInsertImage={() => setInsertImageModalOpen(true)}
           onOpenInsertTable={() => setInsertTableModalOpen(true)}
@@ -2091,6 +2178,8 @@ export default function App() {
           {printLayout && !focusMode && (
             <PageMarginRuler
               pageSetup={activePageSetup}
+              totalPages={paginationSummary.totalPages}
+              manualBreakCount={paginationSummary.manualBreakCount}
               onChangeMargins={(next) => handleUpdatePageSetup(next)}
               onOpenPageSetup={() => setPageSetupModalOpen(true)}
             />
@@ -2128,7 +2217,20 @@ export default function App() {
               />
             </div>
 
-            <EditorContent editor={editor} />
+            <div ref={editorHostRef} className="pw-editor-page-host">
+              {printLayout &&
+                paginationSummary.autoBreaks.map((marker) => (
+                  <div
+                    key={`auto-break-${marker.pageNumber}-${marker.yPx}`}
+                    aria-hidden="true"
+                    className="pw-auto-page-break no-print"
+                    style={{ top: `${marker.yPx}px` }}
+                  >
+                    <span className="pw-auto-page-break-label">Page {marker.pageNumber}</span>
+                  </div>
+                ))}
+              <EditorContent editor={editor} />
+            </div>
           </div>
         </main>
 

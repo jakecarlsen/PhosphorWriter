@@ -235,6 +235,8 @@ export function htmlToMarkdown(html: string): string {
       const cleaned = inner.replace(/<\/?p[^>]*>/gi, '').trim();
       return `\n> ${cleaned}\n\n`;
     })
+    .replace(/<div\b[^>]*data-type="page-break"[^>]*>[\s\S]*?<\/div>/gi, '\n@@PW_PAGEBREAK@@\n\n')
+    .replace(/<hr\b[^>]*data-type="page-break"[^>]*\/?>/gi, '\n@@PW_PAGEBREAK@@\n\n')
     .replace(/<hr\s*\/?>/gi, '\n---\n\n')
     .replace(/<strong[^>]*>([\s\S]*?)<\/strong>/gi, '**$1**')
     .replace(/<b[^>]*>([\s\S]*?)<\/b>/gi, '**$1**')
@@ -249,7 +251,8 @@ export function htmlToMarkdown(html: string): string {
     .replace(/<(ul|ol)[^>]*>/gi, '\n')
     .replace(/<p[^>]*>([\s\S]*?)<\/p>/gi, '$1\n\n')
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, '');
+    .replace(/<[^>]+>/g, '')
+    .replace(/@@PW_PAGEBREAK@@/g, '<!-- pagebreak -->');
 
   out = decodeBasicEntities(out);
   return out.replace(/\n{3,}/g, '\n\n').trim();
@@ -338,6 +341,18 @@ export function markdownToHtml(markdown: string): string {
         htmlParts.push(`<img src="${safeSrc}" alt="${safeAlt}" data-width="75" data-align="center" />`);
         continue;
       }
+    }
+
+    if (
+      /^<!--\s*page[\s-]*break\s*-->$/i.test(line) ||
+      /^\\(?:pagebreak|newpage)\s*$/i.test(line) ||
+      /^<div\b[^>]*(?:data-type="page-break"|class="[^"]*page-?break[^"]*"|style="[^"]*(?:page-)?break-(?:before|after)\s*:\s*(?:always|page)[^"]*")[^>]*>\s*(?:page\s*break\s*)?<\/div>$/i.test(
+        line
+      )
+    ) {
+      closeLists();
+      htmlParts.push('<div data-type="page-break"></div>');
+      continue;
     }
 
     if (line === '---' || line === '***') {

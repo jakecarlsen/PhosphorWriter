@@ -4,13 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'GitHub macOS runner (use macos-15-intel if arm64 runners are congested — still builds native M3 Apple Silicon)'
+        description: 'GitHub macOS runner (switch runner if GitHub has a queue/outage — all options build native M3 Apple Silicon)'
         required: true
         default: 'macos-15'
         type: choice
         options:
           - macos-15
           - macos-15-intel
+          - macos-14
+          - macos-latest
       include_linux:
         description: 'Also build Fedora Linux RPM & AppImage'
         required: false

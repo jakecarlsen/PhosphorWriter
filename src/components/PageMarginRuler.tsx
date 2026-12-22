@@ -10,6 +10,8 @@ import {
 
 interface PageMarginRulerProps {
   pageSetup: PageSetupConfig;
+  totalPages?: number;
+  manualBreakCount?: number;
   onChangeMargins: (next: PageSetupConfig) => void;
   onOpenPageSetup: () => void;
 }
@@ -21,6 +23,8 @@ interface PageMarginRulerProps {
  */
 export const PageMarginRuler: React.FC<PageMarginRulerProps> = ({
   pageSetup,
+  totalPages = 1,
+  manualBreakCount = 0,
   onChangeMargins,
   onOpenPageSetup,
 }) => {
@@ -98,7 +102,14 @@ export const PageMarginRuler: React.FC<PageMarginRulerProps> = ({
       {/* Top quiet info strip */}
       <div className="flex items-center justify-between gap-2 mb-1 text-[11px]">
         <span className="font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>
-          Page View · {layout.widthIn}&quot; × {layout.heightIn}&quot; · {formatMarginSummary(norm)}
+          Paged View · {layout.widthIn}&quot; × {layout.heightIn}&quot; · {formatMarginSummary(norm)} ·{' '}
+          {totalPages} {totalPages === 1 ? 'page' : 'pages'}
+          {manualBreakCount > 0 && (
+            <>
+              {' '}
+              · {manualBreakCount} {manualBreakCount === 1 ? 'manual break' : 'manual breaks'}
+            </>
+          )}
           {draggingSide && (
             <span className="ml-2" style={{ color: 'var(--accent)' }}>
               ({draggingSide === 'left' ? `Left ${norm.marginLeft}"` : `Right ${norm.marginRight}"`})

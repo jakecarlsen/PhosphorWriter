@@ -7,7 +7,6 @@ import {
   AlignRight,
   Bold,
   Code,
-  FileText,
   Image as ImageIcon,
   IndentIncrease,
   Italic,
@@ -21,6 +20,7 @@ import {
   Redo2,
   ScanText,
   Search,
+  SeparatorHorizontal,
   SlidersHorizontal,
   SpellCheck,
   Strikethrough,
@@ -44,13 +44,14 @@ interface FormatToolbarProps {
   hasCustomIndent: boolean;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeFont: (font: EditorFontChoice) => void;
-  onTogglePrintLayout: () => void;
+  onSetPrintLayout: (paged: boolean) => void;
   onOpenPageSetup: () => void;
   onToggleFocusMode: () => void;
   onToggleProofread: () => void;
   onToggleEditPass: () => void;
   onToggleRewriteAllowed: () => void;
   onToggleFind: () => void;
+  onInsertPageBreak: () => void;
   onRequestInsertLink: () => void;
   onOpenInsertImage: () => void;
   onOpenInsertTable: () => void;
@@ -113,13 +114,14 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   hasCustomIndent,
   onChangeTheme,
   onChangeFont,
-  onTogglePrintLayout,
+  onSetPrintLayout,
   onOpenPageSetup,
   onToggleFocusMode,
   onToggleProofread,
   onToggleEditPass,
   onToggleRewriteAllowed,
   onToggleFind,
+  onInsertPageBreak,
   onRequestInsertLink,
   onOpenInsertImage,
   onOpenInsertTable,
@@ -324,6 +326,13 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           <Minus className="w-3.5 h-3.5" />
         </ToolbarBtn>
         <ToolbarBtn
+          label="Insert page break"
+          title="Insert manual page break (Ctrl/Cmd+Enter)"
+          onClick={onInsertPageBreak}
+        >
+          <SeparatorHorizontal className="w-3.5 h-3.5" />
+        </ToolbarBtn>
+        <ToolbarBtn
           label="Insert link"
           active={editor?.isActive('link')}
           onClick={onRequestInsertLink}
@@ -357,7 +366,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
       </div>
 
       {/* Right: AI Guardrails, Layout & Visual Theme Switcher */}
-      <div className="flex items-center gap-1 shrink-0 pl-0.5">
+      <div className="flex items-center gap-0.5 shrink-0 pl-0.5">
         {/* Background Spelling & Grammar Toggle */}
         <button
           type="button"
@@ -420,14 +429,45 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
 
         <Divider />
 
-        <ToolbarBtn
-          label="Toggle page view"
-          title={printLayout ? 'Switch to fluid screen layout' : 'Switch to Page View with adjustable margins'}
-          active={printLayout}
-          onClick={onTogglePrintLayout}
+        {/* Explicit Pageless vs Paged View Toggle */}
+        <div
+          role="group"
+          aria-label="Page layout mode"
+          className="flex items-center p-0.5 rounded border shrink-0"
+          style={{
+            backgroundColor: 'var(--bg-canvas)',
+            borderColor: 'var(--border-subtle)',
+          }}
         >
-          <FileText className="w-3.5 h-3.5" />
-        </ToolbarBtn>
+          <button
+            type="button"
+            aria-pressed={!printLayout}
+            title="Pageless view — continuous canvas with dotted manual page break markers"
+            onClick={() => onSetPrintLayout(false)}
+            className="px-1.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+            style={{
+              backgroundColor: !printLayout ? 'var(--accent)' : 'transparent',
+              color: !printLayout ? 'var(--accent-fg)' : 'var(--text-secondary)',
+              outlineColor: 'var(--accent)',
+            }}
+          >
+            Pageless
+          </button>
+          <button
+            type="button"
+            aria-pressed={printLayout}
+            title="Paged view — physical page dimensions, adjustable margins, and live page breaks"
+            onClick={() => onSetPrintLayout(true)}
+            className="px-1.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2"
+            style={{
+              backgroundColor: printLayout ? 'var(--accent)' : 'transparent',
+              color: printLayout ? 'var(--accent-fg)' : 'var(--text-secondary)',
+              outlineColor: 'var(--accent)',
+            }}
+          >
+            Paged
+          </button>
+        </div>
 
         <ToolbarBtn
           label="Page setup and margins"

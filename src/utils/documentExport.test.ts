@@ -265,3 +265,123 @@ test('htmlToMarkdown and markdownToHtml round-trip GFM tables and images', async
   assert.ok(htmlBack.includes('<td><p>Mac Print Bridge</p></td>'));
   assert.ok(htmlBack.includes(`src="${TINY_PNG_DATA_URL}"`));
 });
+
+const CHAPTER_BREAK_HTML = `
+<h1>Chapter One</h1>
+<p>The snow fell softly over the ridge.</p>
+<div data-type="page-break" class="pw-page-break"><span class="pw-page-break-label">Page Break</span></div>
+<h1>Chapter Two</h1>
+<p>Morning arrived with a pale amber glow.</p>
+<div data-type="page-break" class="pw-page-break"><span class="pw-page-break-label">Page Break</span></div>
+<p>Epilogue scene on a fresh page.</p>
+`;
+
+test('manual page breaks export and round-trip cleanly in DOCX, ODT, PDF, EPUB, and Markdown', async () => {
+  const { htmlToMarkdown, markdownToHtml } = await import('./documentLogic');
+
+  // 1. parseHtmlToBlocks
+  const blocks = parseHtmlToBlocks(CHAPTER_BREAK_HTML);
+  const pbBlocks = blocks.filter((b) => b.type === 'page-break');
+  assert.equal(pbBlocks.length, 2);
+
+  // 2. DOCX export + import round-trip
+  const docxBytes = await buildDocxBytes('Chapters', CHAPTER_BREAK_HTML);
+  const docxZip = await JSZip.loadAsync(docxBytes);
+  const docxXml = await docxZip.file('word/document.xml')!.async('string');
+  assert.ok(docxXml.includes('<w:br w:type="page"/>'));
+
+  const docxRestored = await parseDocxBytesToHtml(docxBytes);
+  const docxBreakCount = (docxRestored.match(/data-type="page-break"/g) || []).length;
+  assert.equal(docxBreakCount, 2);
+  assert.ok(docxRestored.includes('<h1>Chapter Two</h1>'));
+
+  // 3. ODT export + import round-trip
+  const odtBytes = await buildOdtBytes('Chapters', CHAPTER_BREAK_HTML);
+  const odtZip = await JSZip.loadAsync(odtBytes);
+  const odtStyles = await odtZip.file('styles.xml')!.async('string');
+  const odtContent = await odtZip.file('content.xml')!.async('string');
+  assert.ok(odtStyles.includes('fo:break-before="page"'));
+  assert.ok(odtContent.includes('text:style-name="P_PageBreak"'));
+
+  const odtRestored = await parseOdtBytesToHtml(odtBytes);
+  const odtBreakCount = (odtRestored.match(/data-type="page-break"/g) || []).length;
+  assert.equal(odtBreakCount, 2);
+  assert.ok(odtRestored.includes('<h1>Chapter Two</h1>'));
+
+  // 4. PDF creates 3 pages for 2 manual page breaks
+  const pdfBytes = buildPdfBytes('Chapters', CHAPTER_BREAK_HTML);
+  const pdfText = new TextDecoder('latin1').decode(pdfBytes);
+  assert.ok(pdfText.includes('/Count 3'), 'Expected 3-page PDF when document has 2 manual page breaks');
+
+  // 5. EPUB omits redundant break before H1 (which starts a new chapter file) and keeps mid-chapter break
+  const epubBytes = await buildEpubBytes('Chapters', CHAPTER_BREAK_HTML);
+  const epubZip = await JSZip.loadAsync(epubBytes);
+  const chap2Xhtml = await epubZip.file('OEBPS/chapter-2.xhtml')!.async('string');
+  assert.ok(chap2Xhtml.includes('<div class="page-break"/>'));
+
+  // 6. Markdown round-trip + external Markdown page break conventions
+  const md = htmlToMarkdown(CHAPTER_BREAK_HTML);
+  assert.equal((md.match(/<!-- pagebreak -->/g) || []).length, 2);
+  const mdBack = markdownToHtml(
+    '# Ch 1\n\n<!-- pagebreak -->\n\n# Ch 2\n\n\\pagebreak\n\n\\newpage\n\n<div style="page-break-after: always;"></div>\n\nEnd.'
+  );
+  assert.equal((mdBack.match(/data-type="page-break"/g) || []).length, 4);
+});
+
+test('recognizes external Word/Scrivener/Google Docs pageBreakBefore & LibreOffice ODT chapter breaks while ignoring soft lastRenderedPageBreak', async () => {
+  // Build a synthetic external Word DOCX with style-level Heading1 pageBreakBefore,
+  // paragraph-level pageBreakBefore, inline w:br w:type="page", and soft w:lastRenderedPageBreak
+  const extDocxZip = new JSZip();
+  extDocxZip.file(
+    'word/styles.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:style w:type="paragraph" w:styleId="Heading1">
+        <w:pPr><w:pageBreakBefore/></w:pPr>
+      </w:style>
+    </w:styles>`
+  );
+  extDocxZip.file(
+    'word/document.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter 1</w:t></w:r></w:p>
+        <w:p><w:r><w:lastRenderedPageBreak/><w:t>Soft break must be ignored.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter 2</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Chapter 3 via paragraph property</w:t></w:r></w:p>
+      </w:body>
+    </w:document>`
+  );
+  const extDocxBytes = await extDocxZip.generateAsync({ type: 'uint8array' });
+  const importedDocxHtml = await parseDocxBytesToHtml(extDocxBytes);
+  // Chapter 1 (first block) gets NO leading break; soft break ignored; Chapter 2 + Chapter 3 get 2 breaks total
+  assert.equal((importedDocxHtml.match(/data-type="page-break"/g) || []).length, 2);
+  assert.ok(importedDocxHtml.startsWith('<h1>Chapter 1</h1>'));
+  assert.ok(importedDocxHtml.includes('<div data-type="page-break"></div><h1>Chapter 2</h1>'));
+  assert.ok(importedDocxHtml.includes('<div data-type="page-break"></div><p>Chapter 3 via paragraph property</p>'));
+
+  // Build a synthetic external LibreOffice ODT using content.xml automatic style with fo:break-before="page"
+  const extOdtZip = new JSZip();
+  extOdtZip.file(
+    'content.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">
+      <office:automatic-styles>
+        <style:style style:name="P_ChapBreak" style:family="paragraph">
+          <style:paragraph-properties fo:break-before="page"/>
+        </style:style>
+      </office:automatic-styles>
+      <office:body><office:text>
+        <text:h text:outline-level="1">Chapter One</text:h>
+        <text:p>Opening prose.</text:p>
+        <text:h text:style-name="P_ChapBreak" text:outline-level="1">Chapter Two</text:h>
+      </office:text></office:body>
+    </office:document-content>`
+  );
+  const extOdtBytes = await extOdtZip.generateAsync({ type: 'uint8array' });
+  const importedOdtHtml = await parseOdtBytesToHtml(extOdtBytes);
+  assert.equal((importedOdtHtml.match(/data-type="page-break"/g) || []).length, 1);
+  assert.ok(importedOdtHtml.includes('<div data-type="page-break"></div><h1>Chapter Two</h1>'));
+});
+

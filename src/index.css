@@ -600,11 +600,125 @@ body,
   transition: padding 140ms ease, max-width 180ms ease;
 }
 
+.pw-editor-page-host {
+  position: relative;
+}
+
+/* Manual Page Break — Pageless View: Crisp Dotted Horizontal Divider */
+.pw-editor-content .pw-page-break {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 1.5rem 0;
+  padding: 0.25rem 0;
+  user-select: none;
+  cursor: pointer;
+  position: relative;
+}
+
+.pw-editor-content .pw-page-break::before,
+.pw-editor-content .pw-page-break::after {
+  content: "";
+  flex: 1;
+  height: 0;
+  border-top: 2px dotted var(--border-strong);
+  transition: border-color 140ms ease;
+}
+
+.pw-editor-content .pw-page-break-label {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  padding: 0.125rem 0.5rem;
+  border-radius: 3px;
+  white-space: nowrap;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.pw-editor-content .pw-page-break:hover::before,
+.pw-editor-content .pw-page-break:hover::after,
+.pw-editor-content .pw-page-break.ProseMirror-selectednode::before,
+.pw-editor-content .pw-page-break.ProseMirror-selectednode::after {
+  border-top-color: var(--accent);
+}
+
+.pw-editor-content .pw-page-break:hover .pw-page-break-label,
+.pw-editor-content .pw-page-break.ProseMirror-selectednode .pw-page-break-label {
+  color: var(--accent);
+  background-color: var(--accent-soft);
+}
+
+/* Manual Page Break — Paged View: Full-Bleed Physical Sheet Split */
+.pw-print-sheet .pw-editor-content .pw-page-break {
+  margin: 2rem calc(-1 * var(--page-pad-right, 96px) - 1px) 2rem
+    calc(-1 * var(--page-pad-left, 96px) - 1px);
+  height: 30px;
+  padding: 0 1rem;
+  justify-content: center;
+  background-color: var(--bg-canvas);
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  border-left: 1px solid var(--bg-canvas);
+  border-right: 1px solid var(--bg-canvas);
+  box-shadow:
+    inset 0 6px 10px -8px rgba(0, 0, 0, 0.4),
+    inset 0 -6px 10px -8px rgba(0, 0, 0, 0.3);
+}
+
+.pw-print-sheet .pw-editor-content .pw-page-break::before,
+.pw-print-sheet .pw-editor-content .pw-page-break::after {
+  display: none;
+}
+
+.pw-print-sheet .pw-editor-content .pw-page-break:hover,
+.pw-print-sheet .pw-editor-content .pw-page-break.ProseMirror-selectednode {
+  border-top-color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+/* Automatic Overflow Page Break Overlay (Paged View Only) */
+.pw-auto-page-break {
+  position: absolute;
+  left: calc(-1 * var(--page-pad-left, 96px));
+  right: calc(-1 * var(--page-pad-right, 96px));
+  height: 0;
+  border-top: 1px dashed var(--border-strong);
+  pointer-events: none;
+  z-index: 3;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.pw-auto-page-break-label {
+  margin-right: 0.75rem;
+  padding: 0.0625rem 0.45rem;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1.25;
+  color: var(--text-muted);
+  background-color: var(--bg-sheet);
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+}
+
 @media (max-width: 768px) {
   .pw-print-sheet {
     margin: 0.75rem auto;
     padding: 1.5rem 1.25rem !important;
     min-height: 540px !important;
+  }
+
+  .pw-print-sheet .pw-editor-content .pw-page-break {
+    margin-left: calc(-1.25rem - 1px);
+    margin-right: calc(-1.25rem - 1px);
+  }
+
+  .pw-auto-page-break {
+    left: -1.25rem;
+    right: -1.25rem;
   }
 }
 
@@ -635,7 +749,8 @@ body,
   }
 
   .no-print,
-  .pw-crt-glass-overlay {
+  .pw-crt-glass-overlay,
+  .pw-auto-page-break {
     display: none !important;
   }
 
@@ -659,6 +774,26 @@ body,
     box-shadow: none !important;
     background: #ffffff !important;
     background-image: none !important;
+  }
+
+  .pw-editor-content .pw-page-break,
+  .pw-print-sheet .pw-editor-content .pw-page-break {
+    break-before: page !important;
+    page-break-before: always !important;
+    display: block !important;
+    height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    overflow: hidden !important;
+  }
+
+  .pw-editor-content .pw-page-break::before,
+  .pw-editor-content .pw-page-break::after,
+  .pw-editor-content .pw-page-break-label {
+    display: none !important;
   }
 
   .pw-editor-content,

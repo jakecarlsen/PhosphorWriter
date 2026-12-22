@@ -14,6 +14,7 @@ import {
   getPaperDimensionsIn,
   normalizePageSetup,
 } from './pageSetupLogic';
+import { normalizeExternalPageBreaksHtml } from './paginationLogic';
 
 export type ExportFormat = 'docx' | 'odt' | 'pdf' | 'epub' | 'md';
 
@@ -90,6 +91,7 @@ export type DocBlock =
       widthPercent: number;
       align: 'left' | 'center' | 'right';
     }
+  | { type: 'page-break' }
   | { type: 'hr' };
 
 export function sanitizeFilename(rawTitle: string): string {
@@ -301,13 +303,18 @@ function parseHtmlTableRows(tableInner: string): DocTableCell[][] {
  */
 export function parseHtmlToBlocks(html: string): DocBlock[] {
   const blocks: DocBlock[] = [];
-  const clean = html.replace(/\r\n/g, '\n');
+  const clean = normalizeExternalPageBreaksHtml(html.replace(/\r\n/g, '\n'));
   const blockRegex =
-    /<(table)((?:\s[^>]*)?)>([\s\S]*?)<\/table>|<(h1|h2|h3|p|blockquote|ul|ol)((?:\s[^>]*)?)>([\s\S]*?)<\/\4>|<img\b([^>]*?)\/?>|<hr\s*\/?>/gi;
+    /<div\b[^>]*data-type="page-break"[^>]*>[\s\S]*?<\/div>|<hr\b[^>]*data-type="page-break"[^>]*\/?>|<(table)((?:\s[^>]*)?)>([\s\S]*?)<\/table>|<(h1|h2|h3|p|blockquote|ul|ol)((?:\s[^>]*)?)>([\s\S]*?)<\/\4>|<img\b([^>]*?)\/?>|<hr\s*\/?>/gi;
 
   let match: RegExpExecArray | null;
   while ((match = blockRegex.exec(clean)) !== null) {
     const full = match[0];
+    if (/data-type="page-break"/i.test(full)) {
+      blocks.push({ type: 'page-break' });
+      continue;
+    }
+
     if (/^<hr/i.test(full)) {
       blocks.push({ type: 'hr' });
       continue;
@@ -443,6 +450,9 @@ export async function buildDocxBytes(
 
   const bodyXml = blocks
     .map((block) => {
+      if (block.type === 'page-break') {
+        return `<w:p><w:r><w:br w:type="page"/></w:r></w:p>`;
+      }
       if (block.type === 'hr') {
         return `<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="A0A0A0"/></w:pBdr><w:spacing w:before="160" w:after="160"/></w:pPr></w:p>`;
       }
@@ -722,7 +732,9 @@ export async function buildOdtBytes(
 
   const bodyParts: string[] = [];
   for (const block of blocks) {
-    if (block.type === 'hr') {
+    if (block.type === 'page-break') {
+      bodyParts.push('<text:p text:style-name="P_PageBreak"/>');
+    } else if (block.type === 'hr') {
       bodyParts.push('<text:p text:style-name="P_Rule"/>');
     } else if (block.type === 'heading') {
       bodyParts.push(
@@ -843,6 +855,9 @@ ${picManifestEntries ? `${picManifestEntries}\n` : ''}</manifest:manifest>`
     <style:style style:name="P_Rule" style:family="paragraph" style:parent-style-name="Standard">
       <style:paragraph-properties fo:border-bottom="0.75pt solid #999999" fo:margin-top="0.14in" fo:margin-bottom="0.14in"/>
     </style:style>
+    <style:style style:name="P_PageBreak" style:family="paragraph" style:parent-style-name="Standard">
+      <style:paragraph-properties fo:break-before="page"/>
+    </style:style>
     <style:style style:name="P_Img_left" style:family="paragraph" style:parent-style-name="Standard">
       <style:paragraph-properties fo:text-align="start" fo:margin-top="0.12in" fo:margin-bottom="0.14in"/>
     </style:style>
@@ -953,6 +968,7 @@ li { margin-bottom: 0.3em; }
 code { font-family: monospace; font-size: 0.9em; }
 .u { text-decoration: underline; }
 hr { border: none; border-top: 1px solid #aaa; margin: 1.5em 0; }
+.page-break { page-break-before: always; break-before: page; height: 0; margin: 0; }
 table { width: 100%; border-collapse: collapse; margin: 1em 0; font-size: 0.92em; }
 th, td { border: 1px solid #aaa; padding: 0.45em 0.6em; text-align: left; vertical-align: top; }
 th { background: #efefef; font-weight: bold; }
@@ -970,7 +986,27 @@ img { max-width: 100%; height: auto; }`
   const chapters: Chapter[] = [];
   let current: Chapter | null = null;
 
-  for (const block of blocks) {
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (block.type === 'page-break') {
+      const nextBlock = blocks[i + 1];
+      // If followed immediately by an H1, the H1 already creates a fresh chapter XHTML file
+      if (nextBlock && nextBlock.type === 'heading' && nextBlock.level === 1) {
+        continue;
+      }
+      if (!current) {
+        current = {
+          id: 'chap1',
+          file: 'chapter-1.xhtml',
+          title: bookTitle,
+          blocks: [],
+        };
+        chapters.push(current);
+      }
+      current.blocks.push(block);
+      continue;
+    }
+
     if (block.type === 'heading' && block.level === 1) {
       const idx = chapters.length + 1;
       current = {
@@ -1029,7 +1065,9 @@ img { max-width: 100%; height: auto; }`
       }
 
       closeList();
-      if (block.type === 'hr') {
+      if (block.type === 'page-break') {
+        htmlParts.push('<div class="page-break"/>');
+      } else if (block.type === 'hr') {
         htmlParts.push('<hr/>');
       } else if (block.type === 'heading') {
         htmlParts.push(`<h${block.level}>${renderXhtmlRuns(block.runs)}</h${block.level}>`);
@@ -1215,6 +1253,12 @@ export function buildPdfBytes(
   };
 
   for (const block of blocks) {
+    if (block.type === 'page-break') {
+      doc.addPage();
+      y = marginTop;
+      continue;
+    }
+
     if (block.type === 'hr') {
       ensureSpace(24);
       y += 8;
@@ -1536,13 +1580,33 @@ function extractDocxParagraphRunsHtml(pInner: string): string {
 
 /**
  * Imports a Microsoft Word (.docx) file directly into PhosphorWrite HTML offline
- * (preserving headings, bold/italic/underline, custom indents, tables, and embedded images).
+ * (preserving headings, bold/italic/underline, custom indents, tables, embedded images,
+ * and manual page breaks from <w:br w:type="page"/> and <w:pageBreakBefore/>).
  */
 export async function parseDocxBytesToHtml(bytes: ArrayBuffer | Uint8Array): Promise<string> {
   const zip = await JSZip.loadAsync(bytes);
   const docXml = await zip.file('word/document.xml')?.async('string');
   if (!docXml) {
     throw new Error('Could not find word/document.xml inside this .docx file.');
+  }
+
+  // Detect Word paragraph styles that have "Page break before" enabled (e.g., Chapter Heading styles)
+  const styleBreakBeforeIds = new Set<string>();
+  const stylesXml = await zip.file('word/styles.xml')?.async('string');
+  if (stylesXml) {
+    const styleRegex = /<w:style\b([^>]*)>([\s\S]*?)<\/w:style>/gi;
+    let sMatch: RegExpExecArray | null;
+    while ((sMatch = styleRegex.exec(stylesXml)) !== null) {
+      const styleId = sMatch[1]?.match(/\bw:styleId="([^"]+)"/i)?.[1]?.toLowerCase();
+      const sInner = sMatch[2] || '';
+      if (
+        styleId &&
+        /<w:pageBreakBefore(?:\s+w:val="(?:true|1)")?\s*\/?>/i.test(sInner) &&
+        !/<w:pageBreakBefore\s+w:val="(?:false|0)"/i.test(sInner)
+      ) {
+        styleBreakBeforeIds.add(styleId);
+      }
+    }
   }
 
   // Load image relationships so embedded Word pictures restore as inline data URLs
@@ -1625,9 +1689,33 @@ export async function parseDocxBytesToHtml(bytes: ArrayBuffer | Uint8Array): Pro
       continue;
     }
 
-    // 2. Word Paragraph (and embedded DrawingML images)
+    // 2. Word Paragraph (manual page breaks, embedded DrawingML images, headings, indents)
     const pXml = bMatch[2] || '';
     const pInner = pXml.replace(/^<w:p(?:\s[^>]*)?>/i, '').replace(/<\/w:p>$/i, '');
+    const pPrInner = pInner.match(/<w:pPr(?:\s[^>]*)?>([\s\S]*?)<\/w:pPr>/i)?.[1] || '';
+
+    const styleMatch = pInner.match(/<w:pStyle\s+w:val="([^"]+)"/i);
+    const styleVal = (styleMatch?.[1] || '').toLowerCase();
+
+    // Detect paragraph-level or style-level "Page break before" (standard chapter breaks in Word/Scrivener)
+    const hasExplicitPageBreakBefore =
+      /<w:pageBreakBefore(?:\s+w:val="(?:true|1)")?\s*\/?>/i.test(pPrInner) &&
+      !/<w:pageBreakBefore\s+w:val="(?:false|0)"/i.test(pPrInner);
+    const hasExplicitPageBreakBeforeOff = /<w:pageBreakBefore\s+w:val="(?:false|0)"/i.test(pPrInner);
+    const hasStylePageBreakBefore =
+      !hasExplicitPageBreakBeforeOff && styleVal.length > 0 && styleBreakBeforeIds.has(styleVal);
+
+    if (hasExplicitPageBreakBefore || (hasStylePageBreakBefore && htmlParts.length > 0)) {
+      htmlParts.push('<div data-type="page-break"></div>');
+    }
+
+    // Detect inline hard page breaks (<w:br w:type="page"/>) — ignoring soft <w:lastRenderedPageBreak/>
+    const pageBrMatches = pInner.match(/<w:br\b[^>]*w:type="page"[^>]*\/?>/gi);
+    const hasInlinePageBreak = Boolean(pageBrMatches && pageBrMatches.length > 0);
+    const firstBrIndex = hasInlinePageBreak
+      ? pInner.search(/<w:br\b[^>]*w:type="page"[^>]*\/?>/i)
+      : -1;
+    const firstTextIndex = pInner.search(/<w:t(?:\s[^>]*)?>/i);
 
     const blipRegex = /<a:blip\b[^>]*r:embed="([^"]+)"[^>]*\/?>/gi;
     let blipMatch: RegExpExecArray | null;
@@ -1645,52 +1733,71 @@ export async function parseDocxBytesToHtml(bytes: ArrayBuffer | Uint8Array): Pro
       }
     }
 
-    const styleMatch = pInner.match(/<w:pStyle\s+w:val="([^"]+)"/i);
-    const styleVal = (styleMatch?.[1] || '').toLowerCase();
     let tag: 'h1' | 'h2' | 'h3' | 'p' = 'p';
     if (styleVal === 'heading1' || styleVal === 'heading 1' || styleVal === 'title') tag = 'h1';
     else if (styleVal === 'heading2' || styleVal === 'heading 2') tag = 'h2';
     else if (styleVal === 'heading3' || styleVal === 'heading 3') tag = 'h3';
 
     const joined = extractDocxParagraphRunsHtml(pInner);
-    if (joined) {
-      if (tag === 'p') {
-        const indTag = pInner.match(/<w:ind\s+([^/>]+)\/?\s*>/i)?.[1] || '';
-        const twipToIn = (val?: string) => (val ? Math.round((Number(val) / 1440) * 100) / 100 : 0);
-        const wLeft = twipToIn(indTag.match(/w:left="(\d+)"/i)?.[1]);
-        const wRight = twipToIn(indTag.match(/w:right="(\d+)"/i)?.[1]);
-        const wFirst = twipToIn(indTag.match(/w:firstLine="(\d+)"/i)?.[1]);
-        const wHanging = twipToIn(indTag.match(/w:hanging="(\d+)"/i)?.[1]);
 
-        const importedIndent = normalizeParagraphIndent(
-          wHanging > 0
-            ? {
-                leftIndent: Math.max(0, wLeft - wHanging),
-                rightIndent: wRight,
-                specialType: 'hanging',
-                specialIndent: wHanging,
-              }
-            : {
-                leftIndent: wLeft,
-                rightIndent: wRight,
-                specialType: wFirst > 0 ? 'first-line' : 'none',
-                specialIndent: wFirst,
-              }
-        );
-        if (hasNonZeroIndent(importedIndent)) {
-          const style = buildIndentInlineStyle(importedIndent);
-          const dataParts: string[] = [`style="${style}"`];
-          if (importedIndent.leftIndent > 0) dataParts.push(`data-left-indent="${importedIndent.leftIndent}"`);
-          if (importedIndent.rightIndent > 0) dataParts.push(`data-right-indent="${importedIndent.rightIndent}"`);
-          if (importedIndent.specialType !== 'none' && importedIndent.specialIndent > 0) {
-            dataParts.push(`data-special-indent-type="${importedIndent.specialType}"`);
-            dataParts.push(`data-special-indent="${importedIndent.specialIndent}"`);
-          }
-          htmlParts.push(`<p ${dataParts.join(' ')}>${joined}</p>`);
-          continue;
+    if (!joined) {
+      if (hasInlinePageBreak && pageBrMatches) {
+        for (let k = 0; k < pageBrMatches.length; k++) {
+          htmlParts.push('<div data-type="page-break"></div>');
         }
       }
+      continue;
+    }
+
+    // If a hard page break occurs before the text inside the same paragraph, place it before
+    if (hasInlinePageBreak && firstTextIndex !== -1 && firstBrIndex < firstTextIndex) {
+      htmlParts.push('<div data-type="page-break"></div>');
+    }
+
+    let emitted = false;
+    if (tag === 'p') {
+      const indTag = pInner.match(/<w:ind\s+([^/>]+)\/?\s*>/i)?.[1] || '';
+      const twipToIn = (val?: string) => (val ? Math.round((Number(val) / 1440) * 100) / 100 : 0);
+      const wLeft = twipToIn(indTag.match(/w:left="(\d+)"/i)?.[1]);
+      const wRight = twipToIn(indTag.match(/w:right="(\d+)"/i)?.[1]);
+      const wFirst = twipToIn(indTag.match(/w:firstLine="(\d+)"/i)?.[1]);
+      const wHanging = twipToIn(indTag.match(/w:hanging="(\d+)"/i)?.[1]);
+
+      const importedIndent = normalizeParagraphIndent(
+        wHanging > 0
+          ? {
+              leftIndent: Math.max(0, wLeft - wHanging),
+              rightIndent: wRight,
+              specialType: 'hanging',
+              specialIndent: wHanging,
+            }
+          : {
+              leftIndent: wLeft,
+              rightIndent: wRight,
+              specialType: wFirst > 0 ? 'first-line' : 'none',
+              specialIndent: wFirst,
+            }
+      );
+      if (hasNonZeroIndent(importedIndent)) {
+        const style = buildIndentInlineStyle(importedIndent);
+        const dataParts: string[] = [`style="${style}"`];
+        if (importedIndent.leftIndent > 0) dataParts.push(`data-left-indent="${importedIndent.leftIndent}"`);
+        if (importedIndent.rightIndent > 0) dataParts.push(`data-right-indent="${importedIndent.rightIndent}"`);
+        if (importedIndent.specialType !== 'none' && importedIndent.specialIndent > 0) {
+          dataParts.push(`data-special-indent-type="${importedIndent.specialType}"`);
+          dataParts.push(`data-special-indent="${importedIndent.specialIndent}"`);
+        }
+        htmlParts.push(`<p ${dataParts.join(' ')}>${joined}</p>`);
+        emitted = true;
+      }
+    }
+    if (!emitted) {
       htmlParts.push(`<${tag}>${joined}</${tag}>`);
+    }
+
+    // If a hard page break occurs after the text inside the same paragraph, place it after
+    if (hasInlinePageBreak && (firstTextIndex === -1 || firstBrIndex >= firstTextIndex)) {
+      htmlParts.push('<div data-type="page-break"></div>');
     }
   }
 
@@ -1698,7 +1805,9 @@ export async function parseDocxBytesToHtml(bytes: ArrayBuffer | Uint8Array): Pro
 }
 
 /**
- * Imports a LibreOffice Writer (.odt) file directly into PhosphorWrite HTML offline.
+ * Imports a LibreOffice Writer (.odt) file directly into PhosphorWrite HTML offline,
+ * recognizing manual page breaks stored via fo:break-before="page" and fo:break-after="page"
+ * in both content.xml automatic styles and styles.xml named styles.
  */
 export async function parseOdtBytesToHtml(bytes: ArrayBuffer | Uint8Array): Promise<string> {
   const zip = await JSZip.loadAsync(bytes);
@@ -1706,15 +1815,42 @@ export async function parseOdtBytesToHtml(bytes: ArrayBuffer | Uint8Array): Prom
   if (!contentXml) {
     throw new Error('Could not find content.xml inside this .odt file.');
   }
+  const stylesXml = (await zip.file('styles.xml')?.async('string')) || '';
+
+  // Collect any paragraph/heading styles configured with manual page breaks
+  const breakBeforeStyles = new Set<string>();
+  const breakAfterStyles = new Set<string>();
+  const collectOdtBreakStyles = (xml: string) => {
+    const styleRegex = /<style:style\b([^>]*)>([\s\S]*?)<\/style:style>/gi;
+    let sMatch: RegExpExecArray | null;
+    while ((sMatch = styleRegex.exec(xml)) !== null) {
+      const styleName = sMatch[1]?.match(/\bstyle:name="([^"]+)"/i)?.[1];
+      const sInner = sMatch[2] || '';
+      if (!styleName) continue;
+      if (/\bfo:break-before="page"/i.test(sInner)) {
+        breakBeforeStyles.add(styleName);
+      }
+      if (/\bfo:break-after="page"/i.test(sInner)) {
+        breakAfterStyles.add(styleName);
+      }
+    }
+  };
+  collectOdtBreakStyles(stylesXml);
+  collectOdtBreakStyles(contentXml);
 
   const htmlParts: string[] = [];
-  const blockRegex = /<text:(h|p)([^>]*)>([\s\S]*?)<\/text:\1>/gi;
+  // Match both paired <text:p>...</text:p> and self-closing <text:p .../> break nodes
+  const blockRegex = /<text:(h|p)([^>]*?)(?:\/>|>([\s\S]*?)<\/text:\1>)/gi;
   let match: RegExpExecArray | null;
 
   while ((match = blockRegex.exec(contentXml)) !== null) {
     const kind = match[1];
     const attrs = match[2] || '';
     const inner = match[3] || '';
+    const styleName = attrs.match(/\btext:style-name="([^"]+)"/i)?.[1] || '';
+    const hasBreakBefore = styleName.length > 0 && breakBeforeStyles.has(styleName);
+    const hasBreakAfter = styleName.length > 0 && breakAfterStyles.has(styleName);
+
     const plain = decodeXmlEntities(
       inner
         .replace(/<text:line-break\s*\/>/gi, '\n')
@@ -1723,7 +1859,17 @@ export async function parseOdtBytesToHtml(bytes: ArrayBuffer | Uint8Array): Prom
         .replace(/<[^>]+>/g, '')
     ).trim();
 
-    if (!plain) continue;
+    if (!plain) {
+      if (hasBreakBefore || hasBreakAfter) {
+        htmlParts.push('<div data-type="page-break"></div>');
+      }
+      continue;
+    }
+
+    if (hasBreakBefore && htmlParts.length > 0) {
+      htmlParts.push('<div data-type="page-break"></div>');
+    }
+
     const escaped = escapeXml(plain).replace(/\n/g, '<br />');
 
     if (kind === 'h') {
@@ -1732,6 +1878,10 @@ export async function parseOdtBytesToHtml(bytes: ArrayBuffer | Uint8Array): Prom
       htmlParts.push(`<h${level}>${escaped}</h${level}>`);
     } else {
       htmlParts.push(`<p>${escaped}</p>`);
+    }
+
+    if (hasBreakAfter) {
+      htmlParts.push('<div data-type="page-break"></div>');
     }
   }
 
