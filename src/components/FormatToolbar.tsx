@@ -8,6 +8,7 @@ import {
   Bold,
   Code,
   FileText,
+  Image as ImageIcon,
   IndentIncrease,
   Italic,
   Link as LinkIcon,
@@ -20,8 +21,10 @@ import {
   Redo2,
   ScanText,
   Search,
+  SlidersHorizontal,
   SpellCheck,
   Strikethrough,
+  Table as TableIcon,
   Underline,
   Undo2,
   Wand2,
@@ -42,12 +45,15 @@ interface FormatToolbarProps {
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeFont: (font: EditorFontChoice) => void;
   onTogglePrintLayout: () => void;
+  onOpenPageSetup: () => void;
   onToggleFocusMode: () => void;
   onToggleProofread: () => void;
   onToggleEditPass: () => void;
   onToggleRewriteAllowed: () => void;
   onToggleFind: () => void;
   onRequestInsertLink: () => void;
+  onOpenInsertImage: () => void;
+  onOpenInsertTable: () => void;
   onOpenIndentModal: () => void;
 }
 
@@ -108,12 +114,15 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
   onChangeTheme,
   onChangeFont,
   onTogglePrintLayout,
+  onOpenPageSetup,
   onToggleFocusMode,
   onToggleProofread,
   onToggleEditPass,
   onToggleRewriteAllowed,
   onToggleFind,
   onRequestInsertLink,
+  onOpenInsertImage,
+  onOpenInsertTable,
   onOpenIndentModal,
 }) => {
   const currentHeading = editor?.isActive('heading', { level: 1 })
@@ -141,14 +150,14 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
     <div
       role="toolbar"
       aria-label="Document formatting and workspace controls"
-      className="no-print flex items-center justify-between gap-1.5 border-b px-2.5 py-1.5 overflow-x-auto shrink-0"
+      className="no-print flex items-center justify-between gap-1 border-b px-2 py-1.5 overflow-x-auto shrink-0"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-subtle)',
       }}
     >
       {/* Left: Core Document Formatting */}
-      <div className="flex items-center gap-0.5 shrink-0">
+      <div className="flex items-center gap-0 shrink-0">
         <ToolbarBtn
           label="Undo"
           title="Undo (Ctrl/Cmd+Z)"
@@ -172,7 +181,7 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           aria-label="Paragraph style"
           value={currentHeading}
           onChange={(e) => handleHeadingChange(e.target.value)}
-          className="h-7 px-1.5 text-xs rounded border cursor-pointer focus-visible:outline-2"
+          className="h-7 px-1 text-xs rounded border cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: 'var(--bg-elevated)',
             borderColor: 'var(--border-subtle)',
@@ -180,17 +189,17 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
             outlineColor: 'var(--accent)',
           }}
         >
-          <option value="p">Normal</option>
-          <option value="h1">Heading 1</option>
-          <option value="h2">Heading 2</option>
-          <option value="h3">Heading 3</option>
+          <option value="p">Body</option>
+          <option value="h1">H1</option>
+          <option value="h2">H2</option>
+          <option value="h3">H3</option>
         </select>
 
         <select
           aria-label="Editor typeface"
           value={fontChoice}
           onChange={(e) => onChangeFont(e.target.value as EditorFontChoice)}
-          className="h-7 px-1.5 ml-1 text-xs rounded border cursor-pointer focus-visible:outline-2"
+          className="h-7 px-1 ml-1 text-xs rounded border cursor-pointer focus-visible:outline-2"
           style={{
             backgroundColor: 'var(--bg-elevated)',
             borderColor: 'var(--border-subtle)',
@@ -322,6 +331,22 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
           <LinkIcon className="w-3.5 h-3.5" />
         </ToolbarBtn>
         <ToolbarBtn
+          label="Insert image"
+          title="Insert image from computer or URL (or paste / drag-drop)"
+          active={editor?.isActive('image')}
+          onClick={onOpenInsertImage}
+        >
+          <ImageIcon className="w-3.5 h-3.5" />
+        </ToolbarBtn>
+        <ToolbarBtn
+          label="Insert table"
+          title="Insert table"
+          active={editor?.isActive('table')}
+          onClick={onOpenInsertTable}
+        >
+          <TableIcon className="w-3.5 h-3.5" />
+        </ToolbarBtn>
+        <ToolbarBtn
           label="Find and replace"
           title="Find & Replace (Ctrl/Cmd+F)"
           active={findOpen}
@@ -396,12 +421,20 @@ export const FormatToolbar: React.FC<FormatToolbarProps> = ({
         <Divider />
 
         <ToolbarBtn
-          label="Toggle print layout"
-          title={printLayout ? 'Switch to fluid screen layout' : 'Switch to US Letter print layout'}
+          label="Toggle page view"
+          title={printLayout ? 'Switch to fluid screen layout' : 'Switch to Page View with adjustable margins'}
           active={printLayout}
           onClick={onTogglePrintLayout}
         >
           <FileText className="w-3.5 h-3.5" />
+        </ToolbarBtn>
+
+        <ToolbarBtn
+          label="Page setup and margins"
+          title="Page Setup & Margins (Letter/A4/Legal, Portrait/Landscape, custom inches)"
+          onClick={onOpenPageSetup}
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
         </ToolbarBtn>
 
         <ToolbarBtn

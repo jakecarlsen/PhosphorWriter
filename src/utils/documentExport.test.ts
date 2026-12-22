@@ -167,3 +167,101 @@ test('sanitizeFilename strips unsafe OS characters cleanly', () => {
   assert.equal(sanitizeFilename('Chapter 1: The/End?*'), 'Chapter 1 TheEnd');
   assert.equal(sanitizeFilename('   '), 'document');
 });
+
+// Valid 1x1 amber PNG pixel data URL
+const TINY_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+const WORK_DOC_HTML = `
+<h1>Q3 Project Status</h1>
+<p>Summary of deliverables and milestones.</p>
+<table>
+  <tbody>
+    <tr><th><p>Workstream</p></th><th><p>Owner</p></th><th><p>Status</p></th></tr>
+    <tr><td><p>Mac Print Bridge</p></td><td><p>Jake</p></td><td><p>Ready</p></td></tr>
+    <tr><td><p>Tables &amp; Images</p></td><td><p>Core</p></td><td><p>Verified</p></td></tr>
+  </tbody>
+</table>
+<img src="${TINY_PNG_DATA_URL}" alt="System Diagram" data-width="50" data-align="center" />
+`;
+
+test('parseHtmlToBlocks extracts tables and images cleanly without duplicating cell paragraphs', () => {
+  const blocks = parseHtmlToBlocks(WORK_DOC_HTML);
+  const tableBlocks = blocks.filter((b) => b.type === 'table');
+  const imageBlocks = blocks.filter((b) => b.type === 'image');
+  assert.equal(tableBlocks.length, 1);
+  assert.equal(tableBlocks[0].type === 'table' ? tableBlocks[0].rows.length : 0, 3);
+  assert.equal(imageBlocks.length, 1);
+  assert.equal(imageBlocks[0].type === 'image' ? imageBlocks[0].widthPercent : 0, 50);
+  // Ensure cell text wasn't duplicated as loose paragraphs
+  const looseParagraphs = blocks.filter((b) => b.type === 'paragraph');
+  assert.equal(looseParagraphs.length, 1);
+});
+
+test('custom page setup margins, tables, and embedded images export to DOCX, ODT, EPUB, and PDF and round-trip in DOCX', async () => {
+  const customPage = {
+    paperSize: 'letter' as const,
+    orientation: 'landscape' as const,
+    marginTop: 0.5,
+    marginRight: 0.75,
+    marginBottom: 0.5,
+    marginLeft: 0.75,
+  };
+
+  // 1. DOCX
+  const docxBytes = await buildDocxBytes('Q3 Work Doc', WORK_DOC_HTML, customPage);
+  const docxZip = await JSZip.loadAsync(docxBytes);
+  const docxXml = await docxZip.file('word/document.xml')!.async('string');
+  assert.ok(docxXml.includes('w:orient="landscape"'));
+  assert.ok(docxXml.includes('w:top="720"'));
+  assert.ok(docxXml.includes('w:left="1080"'));
+  assert.ok(docxXml.includes('<w:tbl>'));
+  assert.ok(docxXml.includes('Mac Print Bridge'));
+  assert.ok(docxXml.includes('r:embed="rIdImg1"'));
+  assert.ok(docxZip.file('word/media/image1.png'));
+
+  const restoredDocxHtml = await parseDocxBytesToHtml(docxBytes);
+  assert.ok(restoredDocxHtml.includes('<table>'));
+  assert.ok(restoredDocxHtml.includes('<th><p><strong>Workstream</strong></p></th>'));
+  assert.ok(restoredDocxHtml.includes('Mac Print Bridge'));
+  assert.ok(restoredDocxHtml.includes('data:image/png;base64,'));
+
+  // 2. ODT
+  const odtBytes = await buildOdtBytes('Q3 Work Doc', WORK_DOC_HTML, customPage);
+  const odtZip = await JSZip.loadAsync(odtBytes);
+  const odtStyles = await odtZip.file('styles.xml')!.async('string');
+  const odtContent = await odtZip.file('content.xml')!.async('string');
+  assert.ok(odtStyles.includes('fo:margin-left="0.75in"'));
+  assert.ok(odtStyles.includes('style:print-orientation="landscape"'));
+  assert.ok(odtContent.includes('<table:table'));
+  assert.ok(odtContent.includes('Pictures/img1.png'));
+  assert.ok(odtZip.file('Pictures/img1.png'));
+
+  // 3. EPUB
+  const epubBytes = await buildEpubBytes('Q3 Work Doc', WORK_DOC_HTML);
+  const epubZip = await JSZip.loadAsync(epubBytes);
+  const epubChap = await epubZip.file('OEBPS/chapter-1.xhtml')!.async('string');
+  assert.ok(epubChap.includes('<table>'));
+  assert.ok(epubChap.includes('images/img-1.png'));
+  assert.ok(epubZip.file('OEBPS/images/img-1.png'));
+
+  // 4. PDF
+  const pdfBytes = buildPdfBytes('Q3 Work Doc', WORK_DOC_HTML, customPage);
+  assert.equal(new TextDecoder().decode(pdfBytes.slice(0, 5)), '%PDF-');
+  assert.ok(pdfBytes.byteLength > 1000);
+});
+
+test('htmlToMarkdown and markdownToHtml round-trip GFM tables and images', async () => {
+  const { htmlToMarkdown, markdownToHtml } = await import('./documentLogic');
+  const md = htmlToMarkdown(WORK_DOC_HTML);
+  assert.ok(md.includes('| Workstream | Owner | Status |'));
+  assert.ok(md.includes('| --- | --- | --- |'));
+  assert.ok(md.includes('| Mac Print Bridge | Jake | Ready |'));
+  assert.ok(md.includes(`![System Diagram](${TINY_PNG_DATA_URL})`));
+
+  const htmlBack = markdownToHtml(md);
+  assert.ok(htmlBack.includes('<table><tbody>'));
+  assert.ok(htmlBack.includes('<th><p>Workstream</p></th>'));
+  assert.ok(htmlBack.includes('<td><p>Mac Print Bridge</p></td>'));
+  assert.ok(htmlBack.includes(`src="${TINY_PNG_DATA_URL}"`));
+});

@@ -19,6 +19,23 @@ export interface ParagraphIndentConfig {
 
 export type EditableFileFormat = 'docx' | 'odt' | 'md';
 
+export type PagePaperSize = 'letter' | 'a4' | 'legal';
+
+export type PageOrientation = 'portrait' | 'landscape';
+
+export interface PageSetupConfig {
+  paperSize: PagePaperSize;
+  orientation: PageOrientation;
+  /** Top page margin in inches */
+  marginTop: number;
+  /** Right page margin in inches */
+  marginRight: number;
+  /** Bottom page margin in inches */
+  marginBottom: number;
+  /** Left page margin in inches */
+  marginLeft: number;
+}
+
 export interface WriterDocument {
   id: string;
   title: string;
@@ -30,6 +47,8 @@ export interface WriterDocument {
   sourceFileName?: string;
   /** Editable format of the linked source file */
   sourceFormat?: EditableFileFormat;
+  /** Document page size, orientation, and margins (inches) */
+  pageSetup?: PageSetupConfig;
 }
 
 export interface FlatHeading {

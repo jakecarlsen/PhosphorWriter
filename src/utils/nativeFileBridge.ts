@@ -325,3 +325,24 @@ export async function saveDocumentAsToDisk(options: {
   triggerDownloadFallback(blob, filename);
   return { kind: 'download', name: filename };
 }
+
+/**
+ * Prints the current document reliably across both desktop native macOS/Linux Tauri apps
+ * (invoking native Cocoa WKWebView print_document via Rust WebviewWindow::print()) and web browsers.
+ */
+export async function printCurrentDocument(): Promise<{ method: 'tauri' | 'browser' }> {
+  const tauriInvoke = getTauriInvoke();
+  if (tauriInvoke) {
+    try {
+      await tauriInvoke('print_document');
+      return { method: 'tauri' };
+    } catch {
+      // Fallback to browser window.print() if running inside an older Tauri binary
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.print === 'function') {
+    window.print();
+  }
+  return { method: 'browser' };
+}
+

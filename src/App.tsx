@@ -4,11 +4,16 @@ import StarterKit from '@tiptap/starter-kit';
 import TextAlign from '@tiptap/extension-text-align';
 import Placeholder from '@tiptap/extension-placeholder';
 import Highlight from '@tiptap/extension-highlight';
+import { Table } from '@tiptap/extension-table';
+import TableRow from '@tiptap/extension-table-row';
+import TableHeader from '@tiptap/extension-table-header';
+import TableCell from '@tiptap/extension-table-cell';
 import { ChevronDown, ChevronUp, Link as LinkIcon, Replace, X } from 'lucide-react';
 import type {
   AiSettings,
   EditorFontChoice,
   FlatHeading,
+  PageSetupConfig,
   ParagraphIndentConfig,
   ProofreadWindowSelection,
   ProseMirrorIssueRange,
@@ -51,6 +56,7 @@ import {
   inferEditableFormatFromName,
   isEditableExportFormat,
   openDocumentFromDisk,
+  printCurrentDocument,
   saveDocumentAsToDisk,
   writeBytesToSourceDiskFile,
   type FileSystemFileHandleLike,
@@ -66,10 +72,21 @@ import {
 } from './extensions/proofreadPlugin';
 import { ParagraphIndent } from './extensions/paragraphIndent';
 import {
+  ResizableImage,
+  readImageFileAsDataUrl,
+  type ImageAlign,
+} from './extensions/resizableImage';
+import {
   DEFAULT_PARAGRAPH_INDENT,
   hasNonZeroIndent,
   normalizeParagraphIndent,
 } from './utils/indentLogic';
+import {
+  DEFAULT_PAGE_SETUP,
+  buildDynamicPrintCss,
+  getPageLayoutPx,
+  normalizePageSetup,
+} from './utils/pageSetupLogic';
 import { isTauriRuntime, proofreadText, rewriteText } from './services/aiService';
 import { TopBar } from './components/TopBar';
 import { FormatToolbar } from './components/FormatToolbar';
@@ -81,6 +98,14 @@ import { IssuePopover } from './components/IssuePopover';
 import { SettingsModal } from './components/SettingsModal';
 import { ExportSaveModal } from './components/ExportSaveModal';
 import { IndentationModal, type IndentApplyScope } from './components/IndentationModal';
+import { PageSetupModal } from './components/PageSetupModal';
+import { PageMarginRuler } from './components/PageMarginRuler';
+import {
+  ImageContextBar,
+  InsertImageModal,
+  InsertTableModal,
+  TableContextBar,
+} from './components/InsertMediaModals';
 import { getKeyclickKind, playTerminalKeyclick } from './utils/retroAudio';
 
 const STORAGE_DOCS_KEY = 'phosphorwrite_docs_v1';
@@ -219,6 +244,11 @@ export default function App() {
   const [linkBarOpen, setLinkBarOpen] = useState<boolean>(false);
   const [linkUrlInput, setLinkUrlInput] = useState<string>('');
   const [indentModalOpen, setIndentModalOpen] = useState<boolean>(false);
+  const [pageSetupModalOpen, setPageSetupModalOpen] = useState<boolean>(false);
+  const [insertImageModalOpen, setInsertImageModalOpen] = useState<boolean>(false);
+  const [insertTableModalOpen, setInsertTableModalOpen] = useState<boolean>(false);
+  const [isTableSelected, setIsTableSelected] = useState<boolean>(false);
+  const [selectedImageMeta, setSelectedImageMeta] = useState<{ width: number; align: ImageAlign } | null>(null);
   const [activeParagraphIndent, setActiveParagraphIndent] =
     useState<ParagraphIndentConfig>(DEFAULT_PARAGRAPH_INDENT);
 
@@ -228,6 +258,16 @@ export default function App() {
   const activeDoc = useMemo(
     () => documents.find((d) => d.id === activeDocId) ?? documents[0],
     [documents, activeDocId]
+  );
+
+  const activePageSetup = useMemo(
+    () => normalizePageSetup(activeDoc.pageSetup ?? DEFAULT_PAGE_SETUP),
+    [activeDoc.pageSetup]
+  );
+
+  const activePageLayoutPx = useMemo(
+    () => getPageLayoutPx(activePageSetup),
+    [activePageSetup]
   );
 
   // Refs to avoid stale closures inside TipTap callbacks and debounced timers
@@ -294,6 +334,18 @@ export default function App() {
     prevThemeRef.current = theme;
   }, [theme, aiSettings.crtScanlines, aiSettings.crtBloom, aiSettings.crtVignette]);
 
+  // Keep dynamic @media print @page rule synced with the active document's paper size & margins
+  useEffect(() => {
+    const styleId = 'pw-dynamic-print-page';
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = buildDynamicPrintCss(activePageSetup);
+  }, [activePageSetup]);
+
   // Persist documents continuously to IndexedDB (300+ page safe) and best-effort localStorage
   useEffect(() => {
     void saveDocumentsToIndexedDb(documents);
@@ -348,6 +400,16 @@ export default function App() {
       }),
       ParagraphIndent,
       Highlight,
+      ResizableImage.configure({
+        allowBase64: true,
+        inline: false,
+      }),
+      Table.configure({
+        resizable: true,
+      }),
+      TableRow,
+      TableHeader,
+      TableCell,
       Placeholder.configure({
         placeholder: 'Begin writing... Use Heading 1, 2, and 3 to structure your outline.',
       }),
@@ -361,6 +423,42 @@ export default function App() {
         class: 'pw-editor-content',
         spellcheck: 'false',
         'aria-label': 'Document editor',
+      },
+      handlePaste: (view, event) => {
+        const items = Array.from(event.clipboardData?.items ?? []);
+        const imageItem = items.find((item) => item.type.startsWith('image/'));
+        if (!imageItem) return false;
+        const file = imageItem.getAsFile();
+        if (!file) return false;
+        event.preventDefault();
+        void readImageFileAsDataUrl(file).then((src) => {
+          const nodeType = view.state.schema.nodes.image;
+          if (!nodeType) return;
+          const node = nodeType.create({ src, alt: 'Pasted image', width: 75, align: 'center' });
+          view.dispatch(view.state.tr.replaceSelectionWith(node));
+        });
+        return true;
+      },
+      handleDrop: (view, event, _slice, moved) => {
+        if (moved) return false;
+        const files = Array.from(event.dataTransfer?.files ?? []);
+        const imageFile = files.find((f) => f.type.startsWith('image/'));
+        if (!imageFile) return false;
+        event.preventDefault();
+        const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        void readImageFileAsDataUrl(imageFile).then((src) => {
+          const nodeType = view.state.schema.nodes.image;
+          if (!nodeType) return;
+          const node = nodeType.create({
+            src,
+            alt: imageFile.name.replace(/\.[^.]+$/, '') || 'Dropped image',
+            width: 75,
+            align: 'center',
+          });
+          const insertPos = coords?.pos ?? view.state.selection.from;
+          view.dispatch(view.state.tr.insert(insertPos, node));
+        });
+        return true;
       },
       handleKeyDown: (_view, event) => {
         if (
@@ -453,6 +551,17 @@ export default function App() {
     onSelectionUpdate({ editor: ed }) {
       const { from, to } = ed.state.selection;
       setHasSelection(to > from);
+      setIsTableSelected(ed.isActive('table'));
+      if (ed.isActive('image')) {
+        const imgAttrs = ed.getAttributes('image');
+        setSelectedImageMeta({
+          width: Number(imgAttrs.width) || 75,
+          align:
+            imgAttrs.align === 'left' || imgAttrs.align === 'right' ? imgAttrs.align : 'center',
+        });
+      } else {
+        setSelectedImageMeta(null);
+      }
       const pAttrs = ed.getAttributes('paragraph');
       setActiveParagraphIndent(
         normalizeParagraphIndent({
@@ -1067,7 +1176,12 @@ export default function App() {
     }
 
     if (diskTarget) {
-      const payload = await buildExportPayload(diskTarget.format, doc.title, doc.contentHtml);
+      const payload = await buildExportPayload(
+        diskTarget.format,
+        doc.title,
+        doc.contentHtml,
+        doc.pageSetup
+      );
       const writeResult = await writeBytesToSourceDiskFile(
         diskTarget,
         payload.bytes,
@@ -1109,7 +1223,12 @@ export default function App() {
       if (!doc) return;
       const htmlToExport = liveHtml ?? doc.contentHtml;
 
-      const payload = await buildExportPayload(format, customFilename || doc.title, htmlToExport);
+      const payload = await buildExportPayload(
+        format,
+        customFilename || doc.title,
+        htmlToExport,
+        doc.pageSetup
+      );
       const formatMeta = EXPORT_FORMATS.find((f) => f.id === format) ?? EXPORT_FORMATS[0];
 
       const saved = await saveDocumentAsToDisk({
@@ -1464,6 +1583,58 @@ export default function App() {
     editor.chain().focus().setHeading({ level }).run();
   };
 
+  const handleUpdatePageSetup = useCallback(
+    (nextSetup: PageSetupConfig, enablePageView?: boolean) => {
+      const normalized = normalizePageSetup(nextSetup);
+      const targetId = activeDocIdRef.current;
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.id === targetId ? { ...d, pageSetup: normalized, updatedAt: Date.now() } : d
+        )
+      );
+      if (enablePageView) {
+        setPrintLayout(true);
+      }
+    },
+    []
+  );
+
+  const handlePrintDocument = useCallback(() => {
+    void printCurrentDocument();
+  }, []);
+
+  const handleInsertImage = useCallback(
+    (payload: { src: string; alt: string; width: number; align: ImageAlign }) => {
+      if (!editor) return;
+      editor
+        .chain()
+        .focus()
+        .insertContent({
+          type: 'image',
+          attrs: {
+            src: payload.src,
+            alt: payload.alt,
+            width: payload.width,
+            align: payload.align,
+          },
+        })
+        .run();
+    },
+    [editor]
+  );
+
+  const handleInsertTable = useCallback(
+    (rows: number, cols: number, withHeaderRow: boolean) => {
+      if (!editor) return;
+      editor
+        .chain()
+        .focus()
+        .insertTable({ rows, cols, withHeaderRow })
+        .run();
+    },
+    [editor]
+  );
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1476,6 +1647,9 @@ export default function App() {
           if (settingsOpen) setSettingsOpen(false);
           if (exportModalOpen) setExportModalOpen(false);
           if (indentModalOpen) setIndentModalOpen(false);
+          if (pageSetupModalOpen) setPageSetupModalOpen(false);
+          if (insertImageModalOpen) setInsertImageModalOpen(false);
+          if (insertTableModalOpen) setInsertTableModalOpen(false);
         }
         return;
       }
@@ -1490,6 +1664,9 @@ export default function App() {
       } else if (key === 's' && e.shiftKey) {
         e.preventDefault();
         setExportModalOpen(true);
+      } else if (key === 'p' && !e.shiftKey) {
+        e.preventDefault();
+        handlePrintDocument();
       } else if (key === 'f' && !e.shiftKey) {
         e.preventDefault();
         setFindOpen((prev) => !prev);
@@ -1526,7 +1703,19 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editor, settingsOpen, exportModalOpen, indentModalOpen, handleToggleEditPass, handleOpenDocument, handleSaveDocument]);
+  }, [
+    editor,
+    settingsOpen,
+    exportModalOpen,
+    indentModalOpen,
+    pageSetupModalOpen,
+    insertImageModalOpen,
+    insertTableModalOpen,
+    handleToggleEditPass,
+    handleOpenDocument,
+    handleSaveDocument,
+    handlePrintDocument,
+  ]);
 
   const outlineTree = useMemo(() => buildOutlineTree(flatHeadings), [flatHeadings]);
   const metrics = useMemo(() => computeMetrics(plainText), [plainText]);
@@ -1613,7 +1802,7 @@ export default function App() {
             void handleSaveDocument();
           }}
           onOpenExportModal={() => setExportModalOpen(true)}
-          onPrint={() => window.print()}
+          onPrint={handlePrintDocument}
           onOpenSettings={() => {
             setSettingsInitialTab('ai');
             setSettingsOpen(true);
@@ -1637,6 +1826,7 @@ export default function App() {
           onChangeTheme={setTheme}
           onChangeFont={setFontChoice}
           onTogglePrintLayout={() => setPrintLayout((p) => !p)}
+          onOpenPageSetup={() => setPageSetupModalOpen(true)}
           onToggleFocusMode={() => setFocusMode((f) => !f)}
           onToggleProofread={() => setProofreadEnabled((p) => !p)}
           onToggleEditPass={handleToggleEditPass}
@@ -1651,7 +1841,21 @@ export default function App() {
           }}
           onToggleFind={() => setFindOpen((f) => !f)}
           onRequestInsertLink={handleRequestInsertLink}
+          onOpenInsertImage={() => setInsertImageModalOpen(true)}
+          onOpenInsertTable={() => setInsertTableModalOpen(true)}
           onOpenIndentModal={handleOpenIndentModal}
+        />
+      )}
+
+      {/* Contextual Table & Image Toolbars (Visible only when editing a table or image) */}
+      {!focusMode && editor && isTableSelected && !selectedImageMeta && (
+        <TableContextBar editor={editor} />
+      )}
+      {!focusMode && editor && selectedImageMeta && (
+        <ImageContextBar
+          editor={editor}
+          width={selectedImageMeta.width}
+          align={selectedImageMeta.align}
         />
       )}
 
@@ -1884,6 +2088,13 @@ export default function App() {
 
         {/* Primary Document Canvas */}
         <main className="pw-print-container flex-1 min-w-0 overflow-y-auto px-4 sm:px-8 py-6">
+          {printLayout && !focusMode && (
+            <PageMarginRuler
+              pageSetup={activePageSetup}
+              onChangeMargins={(next) => handleUpdatePageSetup(next)}
+              onOpenPageSetup={() => setPageSetupModalOpen(true)}
+            />
+          )}
           <div
             className={
               printLayout
@@ -1891,6 +2102,18 @@ export default function App() {
                 : 'pw-fluid-sheet max-w-3xl mx-auto px-2 sm:px-6 py-4 pw-crt-text'
             }
             data-print-layout={printLayout ? 'true' : 'false'}
+            style={
+              printLayout
+                ? ({
+                    '--page-width': `${activePageLayoutPx.widthPx}px`,
+                    '--page-min-height': `${activePageLayoutPx.minHeightPx}px`,
+                    '--page-pad-top': `${activePageLayoutPx.paddingTopPx}px`,
+                    '--page-pad-right': `${activePageLayoutPx.paddingRightPx}px`,
+                    '--page-pad-bottom': `${activePageLayoutPx.paddingBottomPx}px`,
+                    '--page-pad-left': `${activePageLayoutPx.paddingLeftPx}px`,
+                  } as React.CSSProperties)
+                : undefined
+            }
           >
             {/* Editable Document Title (syncs directly with document tab name) */}
             <div className="no-print mb-5 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -1968,6 +2191,27 @@ export default function App() {
         hasTextSelection={hasSelection}
         onApply={handleApplyIndent}
         onClose={() => setIndentModalOpen(false)}
+      />
+
+      {/* Google Docs-Style Page Setup & Adjustable Margins Dialog */}
+      <PageSetupModal
+        isOpen={pageSetupModalOpen}
+        initialSetup={activePageSetup}
+        printLayoutEnabled={printLayout}
+        onApply={handleUpdatePageSetup}
+        onClose={() => setPageSetupModalOpen(false)}
+      />
+
+      {/* Work Document Image & Table Insertion Dialogs */}
+      <InsertImageModal
+        isOpen={insertImageModalOpen}
+        onInsert={handleInsertImage}
+        onClose={() => setInsertImageModalOpen(false)}
+      />
+      <InsertTableModal
+        isOpen={insertTableModalOpen}
+        onInsert={handleInsertTable}
+        onClose={() => setInsertTableModalOpen(false)}
       />
 
       {/* Save As & Multi-Format Export Modal (DOCX, ODT, PDF, EPUB, MD) */}

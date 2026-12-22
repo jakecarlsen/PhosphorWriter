@@ -101,3 +101,45 @@ test('writeBytesToSourceDiskFile overwrites a browser FileSystemFileHandle with 
   const roundTripped = await parseDocxBytesToHtml(savedBuf);
   assert.ok(roundTripped.includes('Updated directly on disk.'));
 });
+
+test('printCurrentDocument invokes native Tauri print_document when available and falls back to window.print', async () => {
+  const { printCurrentDocument } = await import('./nativeFileBridge');
+  const g = globalThis as unknown as {
+    window?: {
+      __TAURI_INTERNALS__?: { invoke: (cmd: string) => Promise<unknown> };
+      print?: () => void;
+    };
+  };
+  const prevWindow = g.window;
+
+  try {
+    let tauriCmd = '';
+    let browserPrintCalled = false;
+    g.window = {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd: string) => {
+          tauriCmd = cmd;
+        },
+      },
+      print: () => {
+        browserPrintCalled = true;
+      },
+    };
+    const nativeRes = await printCurrentDocument();
+    assert.equal(nativeRes.method, 'tauri');
+    assert.equal(tauriCmd, 'print_document');
+    assert.equal(browserPrintCalled, false);
+
+    // Browser fallback when not running in Tauri desktop
+    g.window = {
+      print: () => {
+        browserPrintCalled = true;
+      },
+    };
+    const webRes = await printCurrentDocument();
+    assert.equal(webRes.method, 'browser');
+    assert.equal(browserPrintCalled, true);
+  } finally {
+    g.window = prevWindow;
+  }
+});

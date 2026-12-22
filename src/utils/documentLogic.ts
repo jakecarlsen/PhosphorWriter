@@ -185,9 +185,49 @@ function escapeHtml(text: string): string {
     .replace(/>/g, '&gt;');
 }
 
+function htmlTableToMarkdown(tableHtml: string): string {
+  const rows: string[][] = [];
+  const trRegex = /<tr(?:\s[^>]*)?>([\s\S]*?)<\/tr>/gi;
+  let trMatch: RegExpExecArray | null;
+  while ((trMatch = trRegex.exec(tableHtml)) !== null) {
+    const rowCells: string[] = [];
+    const cellRegex = /<(th|td)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/gi;
+    let cellMatch: RegExpExecArray | null;
+    while ((cellMatch = cellRegex.exec(trMatch[1] || '')) !== null) {
+      const cleaned = decodeBasicEntities(
+        (cellMatch[2] || '')
+          .replace(/<br\s*\/?>/gi, ' ')
+          .replace(/<\/?p[^>]*>/gi, ' ')
+          .replace(/<[^>]+>/g, '')
+      )
+        .replace(/\s+/g, ' ')
+        .replace(/\|/g, '\\|')
+        .trim();
+      rowCells.push(cleaned);
+    }
+    if (rowCells.length > 0) {
+      rows.push(rowCells);
+    }
+  }
+  if (rows.length === 0) return '';
+  const colCount = Math.max(...rows.map((r) => r.length));
+  const padRow = (r: string[]) => Array.from({ length: colCount }, (_, i) => r[i] ?? '');
+  const header = `| ${padRow(rows[0]).join(' | ')} |`;
+  const sep = `| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`;
+  const body = rows.slice(1).map((r) => `| ${padRow(r).join(' | ')} |`);
+  return `\n${[header, sep, ...body].join('\n')}\n\n`;
+}
+
 export function htmlToMarkdown(html: string): string {
   let out = html
     .replace(/\r\n/g, '\n')
+    .replace(/<table(?:\s[^>]*)?>([\s\S]*?)<\/table>/gi, (full) => htmlTableToMarkdown(full))
+    .replace(/<img\b([^>]*?)\/?>/gi, (_, attrs: string) => {
+      const src = attrs.match(/\bsrc\s*=\s*"([^"]+)"/i)?.[1] || attrs.match(/\bsrc\s*=\s*'([^']+)'/i)?.[1] || '';
+      const alt = attrs.match(/\balt\s*=\s*"([^"]*)"/i)?.[1] || attrs.match(/\balt\s*=\s*'([^']*)'/i)?.[1] || '';
+      if (!src) return '';
+      return `\n![${decodeBasicEntities(alt)}](${decodeBasicEntities(src)})\n\n`;
+    })
     .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n# $1\n\n')
     .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n\n')
     .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n\n')
@@ -222,6 +262,16 @@ function formatInlineMarkdown(line: string): string {
     .replace(/`([^`]+)`/g, '<code>$1</code>');
 }
 
+function parseMarkdownTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split(/(?<!\\)\|/).map((cell) => cell.replace(/\\\|/g, '|').trim());
+}
+
+function isMarkdownTableSeparator(line: string): boolean {
+  const cells = parseMarkdownTableRow(line);
+  return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+}
+
 export function markdownToHtml(markdown: string): string {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   const htmlParts: string[] = [];
@@ -239,12 +289,57 @@ export function markdownToHtml(markdown: string): string {
     }
   };
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
     if (!line) {
       closeLists();
       continue;
     }
+
+    // GFM pipe table
+    if (
+      line.includes('|') &&
+      i + 1 < lines.length &&
+      isMarkdownTableSeparator(lines[i + 1].trim())
+    ) {
+      closeLists();
+      const headerCells = parseMarkdownTableRow(line);
+      i += 1; // skip separator row
+      const bodyRows: string[][] = [];
+      while (i + 1 < lines.length && lines[i + 1].trim().includes('|')) {
+        i += 1;
+        bodyRows.push(parseMarkdownTableRow(lines[i].trim()));
+      }
+      const colCount = Math.max(headerCells.length, ...bodyRows.map((r) => r.length));
+      const thHtml = Array.from({ length: colCount }, (_, idx) =>
+        `<th><p>${formatInlineMarkdown(headerCells[idx] ?? '')}</p></th>`
+      ).join('');
+      const bodyHtml = bodyRows
+        .map(
+          (row) =>
+            `<tr>${Array.from({ length: colCount }, (_, idx) =>
+              `<td><p>${formatInlineMarkdown(row[idx] ?? '')}</p></td>`
+            ).join('')}</tr>`
+        )
+        .join('');
+      htmlParts.push(`<table><tbody><tr>${thHtml}</tr>${bodyHtml}</tbody></table>`);
+      continue;
+    }
+
+    // Markdown image: ![alt](url)
+    const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+    if (imgMatch) {
+      const alt = imgMatch[1];
+      const src = imgMatch[2];
+      if (/^(https?:\/\/|data:image\/)/i.test(src)) {
+        closeLists();
+        const safeSrc = escapeHtml(src).replace(/"/g, '&quot;');
+        const safeAlt = escapeHtml(alt).replace(/"/g, '&quot;');
+        htmlParts.push(`<img src="${safeSrc}" alt="${safeAlt}" data-width="75" data-align="center" />`);
+        continue;
+      }
+    }
+
     if (line === '---' || line === '***') {
       closeLists();
       htmlParts.push('<hr />');

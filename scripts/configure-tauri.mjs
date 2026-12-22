@@ -255,6 +255,13 @@ async fn pick_save_document(
     }))
 }
 
+#[tauri::command]
+fn print_document(webview: tauri::WebviewWindow) -> Result<(), String> {
+    webview
+        .print()
+        .map_err(|e| format!("Native print dialog failed: {}", e))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -262,7 +269,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             pick_open_document,
             write_file_bytes,
-            pick_save_document
+            pick_save_document,
+            print_document
         ])
         .run(tauri::generate_context!())
         .expect("error while running PhosphorWrite");
@@ -270,4 +278,4 @@ pub fn run() {
 `;
 
 fs.writeFileSync(libRsPath, libRs, 'utf8');
-console.log('Configured Tauri v2 bundle + native Open/Save/Save As disk commands.');
+console.log('Configured Tauri v2 bundle + native Open/Save/Save As/Print commands.');
