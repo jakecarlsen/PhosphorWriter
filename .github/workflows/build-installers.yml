@@ -49,36 +49,9 @@ jobs:
           npm install --legacy-peer-deps
           npm install -D @tauri-apps/cli --legacy-peer-deps
 
-      - name: Pre-bundle Apple Silicon llama-server engine (non-fatal)
-        continue-on-error: true
+      - name: Initialize Tauri v2 project
         run: |
-          mkdir -p src-tauri/resources/llama-bin
-          TAG=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases/latest | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.tag_name || '');")
-          URL=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases/latest | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); const a = (d.assets || []).find(x => /macos-arm64\.(zip|tar\.gz)$/i.test(x.name || '')); console.log(a ? a.browser_download_url : '');")
-          if [ -n "$URL" ]; then
-            echo "Bundling llama.cpp $TAG from $URL"
-            TMP_DIR=$(mktemp -d)
-            curl -fL --retry 2 "$URL" -o "$TMP_DIR/llama-archive"
-            if [[ "$URL" == *.zip ]]; then
-              unzip -oq "$TMP_DIR/llama-archive" -d "$TMP_DIR/out"
-            else
-              tar -xzf "$TMP_DIR/llama-archive" -C "$TMP_DIR/out"
-            fi
-            BIN_PATH=$(find "$TMP_DIR/out" -type f -name "llama-server" | head -n 1)
-            if [ -n "$BIN_PATH" ]; then
-              BIN_DIR=$(dirname "$BIN_PATH")
-              cp "$BIN_PATH" src-tauri/resources/llama-bin/llama-server
-              cp "$BIN_DIR"/*.dylib src-tauri/resources/llama-bin/ 2>/dev/null || true
-              cp "$BIN_DIR"/*.metallib src-tauri/resources/llama-bin/ 2>/dev/null || true
-              chmod +x src-tauri/resources/llama-bin/llama-server
-              echo "$TAG" > src-tauri/resources/llama-bin/engine-version.txt
-            fi
-            rm -rf "$TMP_DIR"
-          fi
-
-      - name: Initialize & configure Tauri v2 bundle
-        run: |
-          if [ ! -d "src-tauri" ]; then
+          if [ ! -f "src-tauri/tauri.conf.json" ]; then
             npx tauri init --ci \
               --app-name "PhosphorWrite" \
               --window-title "PhosphorWrite" \
@@ -87,6 +60,60 @@ jobs:
               --before-dev-command "npm run dev" \
               --before-build-command "npm run build"
           fi
+
+      - name: Pre-bundle Apple Silicon llama-server engine (non-fatal)
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REL_JSON=$(curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10")
+          INFO=$(printf '%s' "$REL_JSON" | node -e "
+            const list = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const rel = (Array.isArray(list) ? list : []).find(r =>
+              Array.isArray(r.assets) && r.assets.some(a => /macos-arm64\.(zip|tar\.gz)$/i.test(a.name || ''))
+            );
+            if (!rel) process.exit(0);
+            const asset = rel.assets.find(a => /macos-arm64\.(zip|tar\.gz)$/i.test(a.name || ''));
+            console.log((rel.tag_name || '') + '\t' + (asset ? asset.browser_download_url : ''));
+          ")
+          TAG=$(printf '%s' "$INFO" | cut -f1)
+          URL=$(printf '%s' "$INFO" | cut -f2)
+          if [ -n "$URL" ]; then
+            echo "Bundling llama.cpp $TAG from $URL"
+            TMP_DIR=$(mktemp -d)
+            curl -fL --retry 2 "$URL" -o "$TMP_DIR/llama-archive"
+            mkdir -p "$TMP_DIR/out"
+            if [[ "$URL" == *.zip ]]; then
+              unzip -oq "$TMP_DIR/llama-archive" -d "$TMP_DIR/out"
+            else
+              tar -xzf "$TMP_DIR/llama-archive" -C "$TMP_DIR/out"
+            fi
+            BIN_PATH=$(find "$TMP_DIR/out" -type f -name "llama-server" | head -n 1)
+            if [ -n "$BIN_PATH" ]; then
+              BIN_DIR=$(dirname "$BIN_PATH")
+              mkdir -p src-tauri/resources/llama-bin
+              cp -L "$BIN_PATH" src-tauri/resources/llama-bin/llama-server
+              for lib in "$BIN_DIR"/*.dylib "$BIN_DIR"/*.metallib; do
+                if [ -e "$lib" ]; then
+                  cp -L "$lib" src-tauri/resources/llama-bin/ 2>/dev/null || true
+                fi
+              done
+              chmod +x src-tauri/resources/llama-bin/llama-server
+              echo "$TAG" > src-tauri/resources/llama-bin/engine-version.txt
+              ls -la src-tauri/resources/llama-bin
+            else
+              echo "Warning: llama-server binary not found inside archive; skipping pre-bundle."
+            fi
+            rm -rf "$TMP_DIR"
+          else
+            echo "Warning: No macos-arm64 llama.cpp asset found; users can install the engine in-app."
+          fi
+
+      - name: Configure Tauri v2 bundle & icons
+        run: |
           node scripts/configure-tauri.mjs
           if [ -f "public/pwa-512x512.png" ]; then
             npx tauri icon public/pwa-512x512.png
@@ -141,7 +168,7 @@ jobs:
 
       - name: Initialize & configure Tauri v2 bundle
         run: |
-          if [ ! -d "src-tauri" ]; then
+          if [ ! -f "src-tauri/tauri.conf.json" ]; then
             npx tauri init --ci \
               --app-name "PhosphorWrite" \
               --window-title "PhosphorWrite" \

@@ -387,6 +387,39 @@ export function isNewerLlamaEngineTag(
   return installedTag.trim() !== remoteTag.trim();
 }
 
+export interface GitHubReleaseLike {
+  tag_name?: string;
+  published_at?: string;
+  html_url?: string;
+  assets?: Array<{ name?: string; browser_download_url?: string }>;
+}
+
+/**
+ * Selects the newest ggml-org/llama.cpp release that actually contains prebuilt
+ * macOS Apple Silicon or Linux x64 binaries (skipping non-binary tags like v1.2.0).
+ */
+export function pickLatestLlamaBinaryRelease(
+  releases: GitHubReleaseLike[] | GitHubReleaseLike | null | undefined
+): EngineReleaseInfo | null {
+  const list = Array.isArray(releases) ? releases : releases ? [releases] : [];
+  for (const rel of list) {
+    if (!rel?.tag_name) continue;
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const macAsset = assets.find((a) => /macos-arm64\.(zip|tar\.gz)$/i.test(a.name ?? ''));
+    const linuxAsset = assets.find((a) => /ubuntu-x64\.(zip|tar\.gz)$/i.test(a.name ?? ''));
+    if (macAsset || linuxAsset) {
+      return {
+        tag: rel.tag_name,
+        publishedAt: rel.published_at ?? '',
+        releaseUrl: rel.html_url ?? 'https://github.com/ggml-org/llama.cpp/releases',
+        macArm64DownloadUrl: macAsset?.browser_download_url,
+        linuxX64DownloadUrl: linuxAsset?.browser_download_url,
+      };
+    }
+  }
+  return null;
+}
+
 export function formatModelSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return 'Unknown size';
   const gb = bytes / 1_000_000_000;

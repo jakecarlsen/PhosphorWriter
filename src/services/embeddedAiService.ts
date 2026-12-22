@@ -6,9 +6,11 @@ import {
   parseGemmaGeneration,
   parseHuggingFaceGemmaRepos,
   parseParameterSize,
+  pickLatestLlamaBinaryRelease,
   type EngineReleaseInfo,
   type GemmaCatalogEntry,
   type GemmaCatalogResponse,
+  type GitHubReleaseLike,
   type HuggingFaceRepoLike,
 } from '../utils/localModelCatalog';
 import { isTauriRuntime } from './aiService';
@@ -354,7 +356,7 @@ export async function checkGemmaAndEngineUpdates(): Promise<GemmaCatalogResponse
         'https://huggingface.co/api/models?search=gemma-&filter=gguf&sort=lastModified&direction=-1&limit=35&full=true',
         { signal: AbortSignal.timeout(7000) }
       ).catch(() => null),
-      fetch('https://api.github.com/repos/ggml-org/llama.cpp/releases/latest', {
+      fetch('https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10', {
         signal: AbortSignal.timeout(7000),
       }).catch(() => null),
     ]);
@@ -385,24 +387,11 @@ export async function checkGemmaAndEngineUpdates(): Promise<GemmaCatalogResponse
 
     let engineRelease: EngineReleaseInfo | null = null;
     if (ghResp?.ok) {
-      const rel = (await ghResp.json().catch(() => null)) as {
-        tag_name?: string;
-        published_at?: string;
-        html_url?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string }>;
-      } | null;
-      if (rel?.tag_name) {
-        const assets = Array.isArray(rel.assets) ? rel.assets : [];
-        const macAsset = assets.find((a) => /macos-arm64\.(zip|tar\.gz)$/i.test(a.name ?? ''));
-        const linuxAsset = assets.find((a) => /ubuntu-x64\.(zip|tar\.gz)$/i.test(a.name ?? ''));
-        engineRelease = {
-          tag: rel.tag_name,
-          publishedAt: rel.published_at ?? '',
-          releaseUrl: rel.html_url ?? 'https://github.com/ggml-org/llama.cpp/releases',
-          macArm64DownloadUrl: macAsset?.browser_download_url,
-          linuxX64DownloadUrl: linuxAsset?.browser_download_url,
-        };
-      }
+      const rels = (await ghResp.json().catch(() => null)) as
+        | GitHubReleaseLike[]
+        | GitHubReleaseLike
+        | null;
+      engineRelease = pickLatestLlamaBinaryRelease(rels);
     }
 
     const latestGenerationFound = models.reduce((m, item) => Math.max(m, item.generation), 4);

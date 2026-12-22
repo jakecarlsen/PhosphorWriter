@@ -37,9 +37,10 @@ conf.app.windows = [
   },
 ];
 
-// Include pre-bundled llama-server binary directory in resources if CI staged it
+// Include pre-bundled llama-server binary directory in resources ONLY if llama-server actually exists
 const stagedLlamaDir = path.join(tauriDir, 'resources', 'llama-bin');
-const hasStagedLlama = fs.existsSync(stagedLlamaDir);
+const stagedLlamaBin = path.join(stagedLlamaDir, 'llama-server');
+const hasStagedLlama = fs.existsSync(stagedLlamaBin);
 
 conf.bundle = {
   ...(conf.bundle || {}),
@@ -47,7 +48,26 @@ conf.bundle = {
   targets: 'all',
   ...(hasStagedLlama ? { resources: ['resources/llama-bin/*'] } : {}),
 };
+if (!hasStagedLlama && conf.bundle.resources) {
+  delete conf.bundle.resources;
+}
 fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + '\n', 'utf8');
+
+// 1b. Allow detached multi-monitor windows (panel-*) in Tauri v2 capabilities
+const capPath = path.join(tauriDir, 'capabilities', 'default.json');
+if (fs.existsSync(capPath)) {
+  try {
+    const cap = JSON.parse(fs.readFileSync(capPath, 'utf8'));
+    const windows = Array.isArray(cap.windows) ? cap.windows : ['main'];
+    if (!windows.includes('panel-*')) {
+      windows.push('panel-*');
+    }
+    cap.windows = windows;
+    fs.writeFileSync(capPath, JSON.stringify(cap, null, 2) + '\n', 'utf8');
+  } catch (err) {
+    console.warn('Warning: could not update capabilities/default.json:', err);
+  }
+}
 
 // 2. Ensure tauri-plugin-dialog = "2" is present in Cargo.toml
 let cargoToml = fs.readFileSync(cargoPath, 'utf8');

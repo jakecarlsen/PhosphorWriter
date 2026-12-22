@@ -9,6 +9,7 @@ import {
   parseGemmaGeneration,
   parseHuggingFaceGemmaRepos,
   parseParameterSize,
+  pickLatestLlamaBinaryRelease,
   recommendModelSlot,
 } from './localModelCatalog';
 import type { InstalledLocalModel } from '../types/editor';
@@ -118,4 +119,30 @@ test('isNewerLlamaEngineTag compares bXXXX build numbers accurately', () => {
   assert.equal(isNewerLlamaEngineTag('b5488', 'b5488'), false);
   assert.equal(isNewerLlamaEngineTag('b5488', 'b5120'), false);
   assert.equal(isNewerLlamaEngineTag(null, 'b5488'), true);
+});
+
+test('pickLatestLlamaBinaryRelease skips non-binary tags and selects macOS/Linux binary build', () => {
+  const picked = pickLatestLlamaBinaryRelease([
+    { tag_name: 'v1.2.0', assets: [] },
+    {
+      tag_name: 'b13636',
+      published_at: '2026-12-20T00:00:00Z',
+      html_url: 'https://github.com/ggml-org/llama.cpp/releases/tag/b13636',
+      assets: [
+        {
+          name: 'llama-b13636-bin-macos-arm64.tar.gz',
+          browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13636/llama-b13636-bin-macos-arm64.tar.gz',
+        },
+        {
+          name: 'llama-b13636-bin-ubuntu-x64.tar.gz',
+          browser_download_url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13636/llama-b13636-bin-ubuntu-x64.tar.gz',
+        },
+      ],
+    },
+  ]);
+
+  assert.ok(picked);
+  assert.equal(picked.tag, 'b13636');
+  assert.match(picked.macArm64DownloadUrl ?? '', /macos-arm64\.tar\.gz$/);
+  assert.match(picked.linuxX64DownloadUrl ?? '', /ubuntu-x64\.tar\.gz$/);
 });
