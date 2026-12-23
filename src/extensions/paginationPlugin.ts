@@ -11,16 +11,29 @@ export interface PaginationPluginState {
 export const paginationPluginKey = new PluginKey<PaginationPluginState>('paginationDecorations');
 
 function createAutoPageBreakWidget(spec: AutoPageBreakSpec): HTMLElement {
-  const wrapper = document.createElement('div');
-  wrapper.className = 'pw-auto-page-break-spacer no-print';
+  // Use <span> with display: block so widgets placed inside <p> (inline paragraph splits)
+  // are 100% valid HTML5 phrasing content while still rendering full-width sheet gaps.
+  const wrapper = document.createElement('span');
+  wrapper.className = spec.isInlineSplit
+    ? 'pw-auto-page-break-spacer pw-auto-page-break-inline no-print'
+    : 'pw-auto-page-break-spacer no-print';
   wrapper.setAttribute('contenteditable', 'false');
   wrapper.setAttribute('aria-hidden', 'true');
   wrapper.setAttribute('data-prev-page', String(spec.prevPage));
   wrapper.setAttribute('data-next-page', String(spec.nextPage));
+  if (spec.isInlineSplit) {
+    wrapper.setAttribute('data-inline-split', 'true');
+    if (spec.inlineExtraLeftPx) {
+      wrapper.style.setProperty('--pw-inline-extra-left', `${Math.round(spec.inlineExtraLeftPx)}px`);
+    }
+    if (spec.inlineExtraRightPx) {
+      wrapper.style.setProperty('--pw-inline-extra-right', `${Math.round(spec.inlineExtraRightPx)}px`);
+    }
+  }
   wrapper.style.paddingTop = `${spec.beforeSpacerPx}px`;
   wrapper.style.paddingBottom = `${spec.afterSpacerPx}px`;
 
-  const bar = document.createElement('div');
+  const bar = document.createElement('span');
   bar.className = 'pw-page-gap-bar';
 
   const label = document.createElement('span');
@@ -36,7 +49,8 @@ function createAutoPageBreakWidget(spec: AutoPageBreakSpec): HTMLElement {
  * ProseMirror Decoration plugin that renders true margin-respecting physical page breaks
  * in Paged View:
  * - Injects non-editable widget spacers (remaining page whitespace + bottom margin + desk gap + top margin)
- *   before every automatically overflowing block without mutating document HTML or undo history.
+ *   before overflowing blocks OR inline between visual lines of a splitting paragraph without mutating
+ *   document HTML or undo history.
  * - Attaches exact margin-aware spacing CSS custom properties onto every manual PageBreak node.
  */
 export const PaginationDecorations = Extension.create({
@@ -56,7 +70,7 @@ export const PaginationDecorations = Extension.create({
                 plan: meta.plan !== undefined ? meta.plan : value.plan,
               };
             }
-            // If document changed before next measurement frame, keep existing decorations safely mapped or clear stale ones
+            // If document changed before next measurement frame, keep existing decorations safely mapped
             if (tr.docChanged && value.plan) {
               return {
                 ...value,
@@ -106,7 +120,7 @@ export const PaginationDecorations = Extension.create({
                 Decoration.widget(ab.pos, () => createAutoPageBreakWidget(ab), {
                   side: -1,
                   ignoreSelection: true,
-                  key: `auto-pb-${ab.nextPage}-${ab.pos}-${ab.beforeSpacerPx}-${ab.afterSpacerPx}`,
+                  key: `auto-pb-${ab.nextPage}-${ab.pos}-${ab.beforeSpacerPx}-${ab.afterSpacerPx}-${ab.isInlineSplit ? 'in' : 'blk'}-${Math.round(ab.inlineExtraLeftPx ?? 0)}-${Math.round(ab.inlineExtraRightPx ?? 0)}`,
                 })
               );
             }

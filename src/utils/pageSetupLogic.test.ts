@@ -37,7 +37,7 @@ test('getPageLayoutPx swaps dimensions accurately for landscape orientation', ()
   assert.equal(landscape.contentWidthIn, 9);
 });
 
-test('buildDynamicPrintCss outputs exact @page size and margin rule', () => {
+test('buildDynamicPrintCss outputs exact @page size, margin, and widow/orphan rules', () => {
   const css = buildDynamicPrintCss({
     paperSize: 'a4',
     orientation: 'portrait',
@@ -48,6 +48,13 @@ test('buildDynamicPrintCss outputs exact @page size and margin rule', () => {
   });
   assert.match(css, /size:\s*8\.27in 11\.69in;/);
   assert.match(css, /margin:\s*0\.75in 0\.5in 0\.75in 0\.5in;/);
+  assert.match(css, /orphans:\s*2;\s*widows:\s*2;/);
+
+  const allowSingleCss = buildDynamicPrintCss({
+    ...DEFAULT_PAGE_SETUP,
+    widowOrphanControl: false,
+  });
+  assert.match(allowSingleCss, /orphans:\s*1;\s*widows:\s*1;/);
 });
 
 test('formatMarginSummary produces clean human-readable labels', () => {

@@ -55,6 +55,8 @@ export interface PageSetupConfig {
   marginBottom: number;
   /** Left page margin in inches */
   marginLeft: number;
+  /** When true (default), keep at least 2 lines together when splitting paragraphs across pages; when false, allow single-line splits */
+  widowOrphanControl?: boolean;
 }
 
 export type CommentCategory = 'idea' | 'revision' | 'research' | 'continuity' | 'question';

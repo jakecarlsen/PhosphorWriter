@@ -854,7 +854,10 @@ export default function App() {
           x.pos !== y.pos ||
           x.nextPage !== y.nextPage ||
           x.beforeSpacerPx !== y.beforeSpacerPx ||
-          x.afterSpacerPx !== y.afterSpacerPx
+          x.afterSpacerPx !== y.afterSpacerPx ||
+          Boolean(x.isInlineSplit) !== Boolean(y.isInlineSplit) ||
+          Math.round(x.inlineExtraLeftPx ?? 0) !== Math.round(y.inlineExtraLeftPx ?? 0) ||
+          Math.round(x.inlineExtraRightPx ?? 0) !== Math.round(y.inlineExtraRightPx ?? 0)
         ) {
           return false;
         }
@@ -975,35 +978,161 @@ export default function App() {
     // Paged Mode: measure intrinsic top-level block heights & CSS vertical margins via nodeDOM
     let rafId: number | null = null;
 
+    const measureParagraphVisualLines = (
+      dom: HTMLElement,
+      domRect: DOMRect,
+      cs: CSSStyleDeclaration,
+      nodeOffset: number,
+      nodeSize: number
+    ): Array<{ startPos: number; height: number }> | undefined => {
+      const contentStart = nodeOffset + 1;
+      const contentEnd = nodeOffset + nodeSize - 1;
+      if (contentEnd <= contentStart + 1) return undefined;
+
+      const fontSize = parseFloat(cs.fontSize) || 16.5;
+      const computedLineHeight = parseFloat(cs.lineHeight) || fontSize * 1.5;
+      const paddingTop = parseFloat(cs.paddingTop) || 0;
+      const paddingBottom = parseFloat(cs.paddingBottom) || 0;
+      const innerHeight = Math.max(0, domRect.height - paddingTop - paddingBottom);
+
+      // Fast-path: single-line paragraphs never need binary-search line detection
+      if (innerHeight <= computedLineHeight * 1.45) return undefined;
+
+      const lastCharPos = contentEnd - 1;
+      const getTop = (pos: number): number | null => {
+        try {
+          const coords = editor.view.coordsAtPos(pos, 1);
+          return Number.isFinite(coords.top) ? coords.top : null;
+        } catch {
+          return null;
+        }
+      };
+
+      const firstTop = getTop(contentStart);
+      if (firstTop === null) return undefined;
+
+      const lineStarts: Array<{ startPos: number; top: number }> = [
+        { startPos: contentStart, top: firstTop },
+      ];
+      const lineJumpThreshold = Math.max(8, computedLineHeight * 0.45);
+
+      let currentPos = contentStart;
+      let currentTop = firstTop;
+      const maxLines = 400;
+
+      while (currentPos < lastCharPos && lineStarts.length < maxLines) {
+        let lo = currentPos + 1;
+        let hi = lastCharPos;
+        let nextLinePos = -1;
+        let nextLineTop = currentTop;
+
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const midTop = getTop(mid);
+          if (midTop !== null && midTop >= currentTop + lineJumpThreshold) {
+            nextLinePos = mid;
+            nextLineTop = midTop;
+            hi = mid - 1;
+          } else {
+            lo = mid + 1;
+          }
+        }
+
+        if (nextLinePos === -1) break;
+        lineStarts.push({ startPos: nextLinePos, top: nextLineTop });
+        currentPos = nextLinePos;
+        currentTop = nextLineTop;
+      }
+
+      if (lineStarts.length < 2) return undefined;
+
+      // Convert glyph-box tops into exact telescoping line-box heights whose sum === domRect.height
+      const halfLead = Math.max(0, firstTop - (domRect.top + paddingTop));
+      const boxTops = lineStarts.map((line, idx) =>
+        idx === 0 ? domRect.top : Math.max(domRect.top, line.top - halfLead)
+      );
+
+      return lineStarts.map((line, idx) => {
+        const nextEdge = idx < boxTops.length - 1 ? boxTops[idx + 1] : domRect.bottom;
+        const height = Math.max(1, nextEdge - boxTops[idx]);
+        return { startPos: line.startPos, height };
+      });
+    };
+
     const measurePagination = () => {
       if (editor.isDestroyed) return;
       const blocks: FlowMeasuredBlock[] = [];
-      editor.state.doc.forEach((node, offset) => {
-        const isManualBreak = node.type.name === 'pageBreak';
-        if (isManualBreak) {
+
+      // Temporarily hide existing auto-break widgets synchronously within this rAF turn
+      // so every paragraph's intrinsic height and natural line wrapping are measured with zero feedback loop
+      const pmRoot = editor.view.dom;
+      const existingSpacers = Array.from(
+        pmRoot.querySelectorAll<HTMLElement>('.pw-auto-page-break-spacer')
+      );
+      for (const spacer of existingSpacers) {
+        spacer.style.display = 'none';
+      }
+
+      try {
+        editor.state.doc.forEach((node, offset) => {
+          const isManualBreak = node.type.name === 'pageBreak';
+          if (isManualBreak) {
+            blocks.push({
+              pos: offset,
+              nodeSize: node.nodeSize,
+              height: 0,
+              marginTop: 0,
+              marginBottom: 0,
+              isManualBreak: true,
+            });
+            return;
+          }
+          const dom = editor.view.nodeDOM(offset);
+          if (!dom || !(dom instanceof HTMLElement)) return;
+          const rect = dom.getBoundingClientRect();
+          const cs = window.getComputedStyle(dom);
+
+          const textStyle = typeof node.attrs.textStyle === 'string' ? node.attrs.textStyle : 'body';
+          const isHeading =
+            node.type.name === 'heading' ||
+            (node.type.name === 'paragraph' && (textStyle === 'title' || textStyle === 'subtitle'));
+          const splittable =
+            node.type.name === 'paragraph' &&
+            textStyle !== 'title' &&
+            textStyle !== 'subtitle' &&
+            textStyle !== 'callout' &&
+            node.textContent.trim().length > 0;
+
+          const lines = splittable
+            ? measureParagraphVisualLines(dom, rect, cs, offset, node.nodeSize)
+            : undefined;
+
+          const inlineExtraLeftPx = splittable
+            ? (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.paddingLeft) || 0)
+            : 0;
+          const inlineExtraRightPx = splittable
+            ? (parseFloat(cs.marginRight) || 0) + (parseFloat(cs.paddingRight) || 0)
+            : 0;
+
           blocks.push({
             pos: offset,
             nodeSize: node.nodeSize,
-            height: 0,
-            marginTop: 0,
-            marginBottom: 0,
-            isManualBreak: true,
+            height: rect.height,
+            marginTop: parseFloat(cs.marginTop) || 0,
+            marginBottom: parseFloat(cs.marginBottom) || 0,
+            isManualBreak: false,
+            isHeading,
+            splittable: Boolean(lines && lines.length >= 2),
+            lines,
+            inlineExtraLeftPx,
+            inlineExtraRightPx,
           });
-          return;
-        }
-        const dom = editor.view.nodeDOM(offset);
-        if (!dom || !(dom instanceof HTMLElement)) return;
-        const rect = dom.getBoundingClientRect();
-        const cs = window.getComputedStyle(dom);
-        blocks.push({
-          pos: offset,
-          nodeSize: node.nodeSize,
-          height: rect.height,
-          marginTop: parseFloat(cs.marginTop) || 0,
-          marginBottom: parseFloat(cs.marginBottom) || 0,
-          isManualBreak: false,
         });
-      });
+      } finally {
+        for (const spacer of existingSpacers) {
+          spacer.style.display = '';
+        }
+      }
 
       const nextPlan = computeMarginAwarePagination(blocks, activePageSetup);
       if (!arePlansEqual(lastDispatchedPlanRef.current, nextPlan)) {

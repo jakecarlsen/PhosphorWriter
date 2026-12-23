@@ -30,6 +30,7 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
   const [rightStr, setRightStr] = useState('1');
   const [bottomStr, setBottomStr] = useState('1');
   const [leftStr, setLeftStr] = useState('1');
+  const [widowOrphanControl, setWidowOrphanControl] = useState(true);
   const [switchToPageView, setSwitchToPageView] = useState(true);
 
   useEffect(() => {
@@ -41,6 +42,7 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
     setRightStr(String(norm.marginRight));
     setBottomStr(String(norm.marginBottom));
     setLeftStr(String(norm.marginLeft));
+    setWidowOrphanControl(norm.widowOrphanControl !== false);
     setSwitchToPageView(true);
   }, [isOpen, initialSetup]);
 
@@ -53,6 +55,7 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
     marginRight: parseFloat(rightStr) || 0.25,
     marginBottom: parseFloat(bottomStr) || 0.25,
     marginLeft: parseFloat(leftStr) || 0.25,
+    widowOrphanControl,
   });
 
   const dims = getPaperDimensionsIn(liveSetup.paperSize, liveSetup.orientation);
@@ -316,6 +319,31 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
             </div>
           </div>
 
+          {/* Paragraph Flow Across Page Breaks */}
+          <label
+            className="flex items-start gap-2.5 p-2.5 rounded border cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-sheet)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={widowOrphanControl}
+              onChange={(e) => setWidowOrphanControl(e.target.checked)}
+              className="mt-0.5 accent-[var(--accent)]"
+            />
+            <span className="space-y-0.5">
+              <span className="block font-medium" style={{ color: 'var(--text-primary)' }}>
+                Widow &amp; orphan protection
+              </span>
+              <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                Paragraphs split naturally across pages while keeping at least 2 lines together.
+                Uncheck to allow single-line splits at page boundaries.
+              </span>
+            </span>
+          </label>
+
           {!printLayoutEnabled && (
             <label
               className="flex items-center gap-2 p-2.5 rounded border cursor-pointer"
@@ -350,6 +378,7 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
               onClick={() => {
                 setPaperSize(DEFAULT_PAGE_SETUP.paperSize);
                 setOrientation(DEFAULT_PAGE_SETUP.orientation);
+                setWidowOrphanControl(DEFAULT_PAGE_SETUP.widowOrphanControl !== false);
                 applyPreset(DEFAULT_PAGE_SETUP);
               }}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded border cursor-pointer"

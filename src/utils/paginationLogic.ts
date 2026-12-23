@@ -4,6 +4,13 @@ import { DPI, getPageLayoutPx, getPaperDimensionsIn, normalizePageSetup } from '
 /** Visual desk gap (px) separating consecutive physical pages in Paged View */
 export const PAGE_GAP_PX = 28;
 
+export interface FlowMeasuredLine {
+  /** ProseMirror document position at the start of this visual line */
+  startPos: number;
+  /** Intrinsic visual line-box height (px) */
+  height: number;
+}
+
 export interface FlowMeasuredBlock {
   /** ProseMirror document offset of this top-level block */
   pos: number;
@@ -17,17 +24,33 @@ export interface FlowMeasuredBlock {
   marginBottom: number;
   /** True if this block is a manual PageBreak atom node */
   isManualBreak: boolean;
+  /** True for headings/titles/subtitles so they stay attached to the following block */
+  isHeading?: boolean;
+  /** True when the block can split line-by-line across page boundaries (e.g. body paragraphs) */
+  splittable?: boolean;
+  /** Natural visual lines in document order (for line-level paragraph splitting) */
+  lines?: FlowMeasuredLine[];
+  /** Extra left indent (margin-left + padding-left, px) so inline page breaks span flush edge-to-edge */
+  inlineExtraLeftPx?: number;
+  /** Extra right indent (margin-right + padding-right, px) so inline page breaks span flush edge-to-edge */
+  inlineExtraRightPx?: number;
 }
 
 export interface AutoPageBreakSpec {
-  /** ProseMirror document position directly before the overflowing block */
+  /** ProseMirror document position directly before the overflowing block or overflowing visual line */
   pos: number;
   prevPage: number;
   nextPage: number;
-  /** Sheet whitespace above the desk gap: remaining content height on prevPage + marginBottomPx - prevMarginBottom */
+  /** Sheet whitespace above the desk gap */
   beforeSpacerPx: number;
-  /** Sheet whitespace below the desk gap: marginTopPx - nextBlockMarginTop */
+  /** Sheet whitespace below the desk gap */
   afterSpacerPx: number;
+  /** True when this page break splits a paragraph mid-node rather than sitting between top-level blocks */
+  isInlineSplit?: boolean;
+  /** Extra left indent compensation (px) when rendered inside an indented paragraph */
+  inlineExtraLeftPx?: number;
+  /** Extra right indent compensation (px) when rendered inside an indented paragraph */
+  inlineExtraRightPx?: number;
 }
 
 export interface ManualPageBreakSpec {
@@ -54,20 +77,48 @@ export interface PaginationPlan {
 }
 
 /**
- * Computes deterministic, margin-accurate Paged View pagination from intrinsic block heights
- * and CSS vertical margins. Because intrinsic block heights do not include injected page-break
- * spacer decorations, this calculation is 100% feedback-loop-free and ensures every page respects
- * the exact paper height, top margin, and bottom margin from Page Setup.
+ * Computes the minimum vertical height needed from a following block to keep a heading
+ * attached to the start of its content (preventing orphaned headings at the bottom of a page).
+ */
+function getMinimumHeadingFollowHeight(
+  nextBlock: FlowMeasuredBlock | undefined,
+  contentHeightPx: number,
+  minLines: number
+): number {
+  if (!nextBlock || nextBlock.isManualBreak) return 0;
+  if (nextBlock.splittable && nextBlock.lines && nextBlock.lines.length > 0) {
+    const lineCount = nextBlock.lines.length;
+    const requiredLines =
+      minLines > 1 && lineCount < minLines * 2
+        ? lineCount
+        : Math.min(minLines, lineCount);
+    let h = 0;
+    for (let k = 0; k < requiredLines; k++) {
+      h += Math.max(0, nextBlock.lines[k].height);
+    }
+    return Math.min(h, contentHeightPx * 0.5);
+  }
+  return Math.min(Math.max(0, nextBlock.height), contentHeightPx * 0.35);
+}
+
+/**
+ * Computes deterministic, margin-accurate Paged View pagination from intrinsic block heights,
+ * visual paragraph lines, and CSS vertical margins. Supports:
+ * - Natural line-level paragraph splitting across 2 or more pages
+ * - Configurable widow/orphan protection (2-line minimum when enabled, 1-line splits when disabled)
+ * - Heading keep-with-next so headings are never stranded alone at the bottom of a page
  */
 export function computeMarginAwarePagination(
   blocks: FlowMeasuredBlock[],
   pageSetup: PageSetupConfig
 ): PaginationPlan {
-  const layout = getPageLayoutPx(pageSetup);
+  const norm = normalizePageSetup(pageSetup);
+  const layout = getPageLayoutPx(norm);
   const pageHeightPx = layout.minHeightPx;
   const marginTopPx = layout.paddingTopPx;
   const marginBottomPx = layout.paddingBottomPx;
   const contentHeightPx = Math.max(180, pageHeightPx - marginTopPx - marginBottomPx);
+  const minLines = norm.widowOrphanControl === false ? 1 : 2;
 
   let pageNumber = 1;
   let usedHeightPx = 0;
@@ -109,10 +160,141 @@ export function computeMarginAwarePagination(
     const blockHeight = Math.max(0, block.height);
     const blockMarginTop = Math.max(0, block.marginTop);
     const blockMarginBottom = Math.max(0, block.marginBottom);
+
+    // Line-level splitting for multi-line splittable paragraphs
+    if (block.splittable && block.lines && block.lines.length >= 2) {
+      const lines = block.lines;
+      let lineCursor = 0;
+      let isFirstSlice = true;
+
+      while (lineCursor < lines.length) {
+        const gap = isFirstSlice && hasContentOnPage ? Math.max(prevMarginBottom, blockMarginTop) : 0;
+        const remainingSpace = contentHeightPx - (usedHeightPx + gap);
+        const remainingLines = lines.length - lineCursor;
+
+        let fitCount = 0;
+        let fitHeight = 0;
+        while (lineCursor + fitCount < lines.length) {
+          const nextH = Math.max(0, lines[lineCursor + fitCount].height);
+          if (fitHeight + nextH <= remainingSpace + 0.5) {
+            fitHeight += nextH;
+            fitCount += 1;
+          } else {
+            break;
+          }
+        }
+
+        // Entire remaining portion of the paragraph fits cleanly on the current page
+        if (fitCount === remainingLines) {
+          usedHeightPx = usedHeightPx + gap + fitHeight;
+          prevMarginBottom = blockMarginBottom;
+          hasContentOnPage = true;
+          break;
+        }
+
+        // Widow protection: avoid leaving fewer than minLines on the following page
+        if (fitCount > 0 && remainingLines - fitCount < minLines) {
+          const pulledFit = remainingLines - minLines;
+          if (pulledFit >= minLines) {
+            fitCount = pulledFit;
+            fitHeight = 0;
+            for (let k = 0; k < fitCount; k++) {
+              fitHeight += Math.max(0, lines[lineCursor + k].height);
+            }
+          } else if (hasContentOnPage) {
+            // Cannot satisfy both orphan and widow minimums on this page — move whole slice to next page
+            fitCount = 0;
+          }
+        }
+
+        const canSplitHere = fitCount >= minLines && fitCount < remainingLines;
+        const mustForceSplitOnBlankPage = !hasContentOnPage && remainingLines >= 2;
+
+        if (canSplitHere || mustForceSplitOnBlankPage) {
+          const actualFit = Math.max(1, Math.min(remainingLines - 1, fitCount || 1));
+          let actualFitHeight = 0;
+          for (let k = 0; k < actualFit; k++) {
+            actualFitHeight += Math.max(0, lines[lineCursor + k].height);
+          }
+
+          const usedAfterFit = usedHeightPx + gap + actualFitHeight;
+          const remainingContentPx = Math.max(0, contentHeightPx - usedAfterFit);
+          // Inline split sits inside the paragraph: no paragraph margin-bottom above it and no margin-top below it
+          const beforeSpacerPx = Math.max(0, Math.round(remainingContentPx + marginBottomPx));
+          const afterSpacerPx = Math.max(0, Math.round(marginTopPx));
+
+          autoBreaks.push({
+            pos: lines[lineCursor + actualFit].startPos,
+            prevPage: pageNumber,
+            nextPage: pageNumber + 1,
+            beforeSpacerPx,
+            afterSpacerPx,
+            isInlineSplit: true,
+            inlineExtraLeftPx: block.inlineExtraLeftPx || 0,
+            inlineExtraRightPx: block.inlineExtraRightPx || 0,
+          });
+
+          pageNumber += 1;
+          lineCursor += actualFit;
+          usedHeightPx = 0;
+          prevMarginBottom = 0;
+          hasContentOnPage = false;
+          isFirstSlice = false;
+          continue;
+        }
+
+        // Fewer than minLines fit on the current page: move the paragraph cleanly to the next page
+        if (hasContentOnPage) {
+          const remainingContentPx = Math.max(0, contentHeightPx - usedHeightPx);
+          const beforeSpacerPx = Math.max(
+            0,
+            Math.round(remainingContentPx + marginBottomPx - prevMarginBottom)
+          );
+          const afterSpacerPx = Math.max(0, Math.round(marginTopPx - blockMarginTop));
+
+          autoBreaks.push({
+            pos: block.pos,
+            prevPage: pageNumber,
+            nextPage: pageNumber + 1,
+            beforeSpacerPx,
+            afterSpacerPx,
+          });
+
+          pageNumber += 1;
+          usedHeightPx = 0;
+          prevMarginBottom = 0;
+          hasContentOnPage = false;
+          continue;
+        }
+
+        // Fallback safety for single giant line at top of an empty page
+        usedHeightPx = fitHeight || blockHeight;
+        prevMarginBottom = blockMarginBottom;
+        hasContentOnPage = true;
+        break;
+      }
+
+      continue;
+    }
+
+    // Standard block-level placement (headings, callouts, images, tables, lists, single-line paragraphs)
     const gapFromPrev = hasContentOnPage ? Math.max(prevMarginBottom, blockMarginTop) : 0;
     const projectedUsed = usedHeightPx + gapFromPrev + blockHeight;
 
-    if (hasContentOnPage && projectedUsed > contentHeightPx) {
+    // Keep-with-next for headings: avoid stranding a heading alone at the bottom of a page
+    let headingKeepWithNextOverflow = false;
+    if (block.isHeading && hasContentOnPage && projectedUsed <= contentHeightPx) {
+      const nextBlock = blocks[i + 1];
+      const followHeight = getMinimumHeadingFollowHeight(nextBlock, contentHeightPx, minLines);
+      if (followHeight > 0 && nextBlock && !nextBlock.isManualBreak) {
+        const gapToNext = Math.max(blockMarginBottom, Math.max(0, nextBlock.marginTop));
+        if (projectedUsed + gapToNext + followHeight > contentHeightPx + 0.5) {
+          headingKeepWithNextOverflow = true;
+        }
+      }
+    }
+
+    if (hasContentOnPage && (projectedUsed > contentHeightPx || headingKeepWithNextOverflow)) {
       const remainingContentPx = Math.max(0, contentHeightPx - usedHeightPx);
       const beforeSpacerPx = Math.max(
         0,
@@ -138,7 +320,7 @@ export function computeMarginAwarePagination(
       hasContentOnPage = true;
     }
 
-    // Account for an unusually tall single block (e.g. a multi-page table or giant paragraph)
+    // Account for an unusually tall non-splittable single block (e.g. a multi-page table)
     while (usedHeightPx > contentHeightPx) {
       pageNumber += 1;
       usedHeightPx -= contentHeightPx;
@@ -200,8 +382,8 @@ export interface EstimatedDocBlock {
 
 /**
  * Estimates page count (and optional cursor page) purely from document structure and active
- * Page Setup (paper size, orientation, left/right/top/bottom margins, font) so Pageless View
- * keeps an accurate, setup-aware page count in the bottom metrics bar.
+ * Page Setup (paper size, orientation, left/right/top/bottom margins, font, widow/orphan setting)
+ * so Pageless View keeps an accurate, setup-aware page count in the bottom metrics bar.
  */
 export function estimatePaginationForSetup(
   blocks: EstimatedDocBlock[],
@@ -213,6 +395,7 @@ export function estimatePaginationForSetup(
   const { widthIn, heightIn } = getPaperDimensionsIn(norm.paperSize, norm.orientation);
   const contentWidthPx = Math.max(180, (widthIn - norm.marginLeft - norm.marginRight) * DPI);
   const contentHeightPx = Math.max(180, (heightIn - norm.marginTop - norm.marginBottom) * DPI);
+  const minLines = norm.widowOrphanControl === false ? 1 : 2;
 
   // Calibrated to PhosphorWrite's .pw-editor-content typography (16.5px base, 1.75 line-height)
   const avgCharWidthPx = fontChoice === 'mono' || fontChoice === 'crt' ? 9.9 : 8.2;
@@ -239,9 +422,47 @@ export function estimatePaginationForSetup(
         ? block.lineHeight
         : 1.75;
     const blockLineHeightPx = 16.5 * effectiveLineFactor;
-    const extraMarginPx =
-      (typeof block.spaceBeforePt === 'number' ? block.spaceBeforePt * (96 / 72) : 0) +
-      (typeof block.spaceAfterPt === 'number' ? block.spaceAfterPt * (96 / 72) : 16);
+    const spaceBeforePx = typeof block.spaceBeforePt === 'number' ? block.spaceBeforePt * (96 / 72) : 0;
+    const spaceAfterPx = typeof block.spaceAfterPt === 'number' ? block.spaceAfterPt * (96 / 72) : 16;
+    const extraMarginPx = spaceBeforePx + spaceAfterPx;
+
+    if (block.type === 'paragraph') {
+      const charsPerLine = Math.max(18, Math.floor(contentWidthPx / avgCharWidthPx));
+      let remainingLines = Math.max(1, Math.ceil((block.textLength ?? 0) / charsPerLine));
+      let isFirstSlice = true;
+
+      if (typeof cursorPos === 'number' && typeof block.pos === 'number' && block.pos <= cursorPos) {
+        currentPage = pageNumber;
+      }
+
+      while (remainingLines > 0) {
+        const leadingGap = isFirstSlice && usedHeightPx > 0 ? spaceBeforePx : 0;
+        const available = contentHeightPx - (usedHeightPx + leadingGap);
+        let fitLines = Math.max(0, Math.floor(available / blockLineHeightPx));
+
+        if (fitLines >= remainingLines) {
+          usedHeightPx += leadingGap + remainingLines * blockLineHeightPx + spaceAfterPx;
+          break;
+        }
+
+        if (fitLines > 0 && remainingLines - fitLines < minLines) {
+          const pulled = remainingLines - minLines;
+          fitLines = pulled >= minLines ? pulled : 0;
+        }
+
+        if (fitLines >= minLines || usedHeightPx === 0) {
+          const placed = Math.max(1, Math.min(remainingLines - 1, fitLines || 1));
+          remainingLines -= placed;
+          pageNumber += 1;
+          usedHeightPx = 0;
+          isFirstSlice = false;
+        } else {
+          pageNumber += 1;
+          usedHeightPx = 0;
+        }
+      }
+      continue;
+    }
 
     let blockHeightPx = blockLineHeightPx + extraMarginPx;
 
@@ -277,10 +498,6 @@ export function estimatePaginationForSetup(
       const charsPerLine = Math.max(16, Math.floor((contentWidthPx - 36) / avgCharWidthPx));
       const lines = Math.max(1, Math.ceil((block.textLength ?? 1) / charsPerLine));
       blockHeightPx = lines * blockLineHeightPx + 36;
-    } else {
-      const charsPerLine = Math.max(18, Math.floor(contentWidthPx / avgCharWidthPx));
-      const lines = Math.max(1, Math.ceil((block.textLength ?? 0) / charsPerLine));
-      blockHeightPx = lines * blockLineHeightPx + extraMarginPx;
     }
 
     if (usedHeightPx > 0 && usedHeightPx + blockHeightPx > contentHeightPx) {

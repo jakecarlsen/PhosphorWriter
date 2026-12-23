@@ -122,6 +122,174 @@ describe('computeMarginAwarePagination', () => {
     assert.equal(getPageNumberForCursor(plan, 60), 2);
     assert.equal(getPageNumberForCursor(plan, 110), 3);
   });
+
+  it('splits a multi-line paragraph cleanly across page boundaries with exact margin spacers', () => {
+    // US Letter 1" margins -> contentHeightPx = 864px, marginTop = 96px, marginBottom = 96px.
+    // Block 1 uses 750px + 16px margin = 766px, leaving 98px on Page 1.
+    // Block 2 is a 6-line paragraph (30px/line = 180px) -> 3 lines (90px) fit on Page 1, 3 lines flow to Page 2.
+    const makeLines = (startPos: number, count: number, lineHeight = 30) =>
+      Array.from({ length: count }, (_, idx) => ({
+        startPos: startPos + idx * 40,
+        height: lineHeight,
+      }));
+
+    const blocks: FlowMeasuredBlock[] = [
+      { pos: 0, nodeSize: 200, height: 750, marginTop: 0, marginBottom: 16, isManualBreak: false },
+      {
+        pos: 200,
+        nodeSize: 260,
+        height: 180,
+        marginTop: 0,
+        marginBottom: 16,
+        isManualBreak: false,
+        splittable: true,
+        lines: makeLines(201, 6, 30),
+      },
+    ];
+
+    const plan = computeMarginAwarePagination(blocks, DEFAULT_PAGE_SETUP);
+    assert.equal(plan.totalPages, 2);
+    assert.equal(plan.autoBreaks.length, 1);
+
+    const brk = plan.autoBreaks[0];
+    assert.equal(brk.isInlineSplit, true);
+    // Split occurs right at the start of line index 3 (pos 201 + 3*40 = 321)
+    assert.equal(brk.pos, 321);
+    assert.equal(brk.prevPage, 1);
+    assert.equal(brk.nextPage, 2);
+    // Exact Page 1 height: marginTop(96) + block1(750) + gap(16) + 3 lines(90) + beforeSpacerPx === 1056
+    assert.equal(plan.marginTopPx + 750 + 16 + 90 + brk.beforeSpacerPx, plan.pageHeightPx);
+    // Exact Page 2 top margin (no paragraph margin-top mid-paragraph): afterSpacerPx === 96
+    assert.equal(brk.afterSpacerPx, plan.marginTopPx);
+
+    // Cursor in first half of paragraph -> Page 1; cursor in second half -> Page 2
+    assert.equal(getPageNumberForCursor(plan, 250), 1);
+    assert.equal(getPageNumberForCursor(plan, 321), 2);
+    assert.equal(getPageNumberForCursor(plan, 400), 2);
+  });
+
+  it('respects widow & orphan protection (ON keeps >=2 lines together; OFF allows 1-line splits)', () => {
+    // Block 1 uses 810px + 16px = 826px -> leaves 38px on Page 1 (room for exactly 1 line of 30px)
+    const lines = [
+      { startPos: 101, height: 30 },
+      { startPos: 141, height: 30 },
+      { startPos: 181, height: 30 },
+      { startPos: 221, height: 30 },
+    ];
+    const blocks: FlowMeasuredBlock[] = [
+      { pos: 0, nodeSize: 100, height: 810, marginTop: 0, marginBottom: 16, isManualBreak: false },
+      {
+        pos: 100,
+        nodeSize: 160,
+        height: 120,
+        marginTop: 0,
+        marginBottom: 16,
+        isManualBreak: false,
+        splittable: true,
+        lines,
+      },
+    ];
+
+    // With widowOrphanControl: true (default), 1 orphan line is prevented -> whole paragraph starts on Page 2
+    const protectedPlan = computeMarginAwarePagination(blocks, {
+      ...DEFAULT_PAGE_SETUP,
+      widowOrphanControl: true,
+    });
+    assert.equal(protectedPlan.totalPages, 2);
+    assert.equal(protectedPlan.autoBreaks[0].pos, 100);
+    assert.notEqual(protectedPlan.autoBreaks[0].isInlineSplit, true);
+
+    // With widowOrphanControl: false, single-line split is allowed -> line 0 stays on Page 1, lines 1..3 go to Page 2
+    const freeFlowPlan = computeMarginAwarePagination(blocks, {
+      ...DEFAULT_PAGE_SETUP,
+      widowOrphanControl: false,
+    });
+    assert.equal(freeFlowPlan.totalPages, 2);
+    assert.equal(freeFlowPlan.autoBreaks[0].isInlineSplit, true);
+    assert.equal(freeFlowPlan.autoBreaks[0].pos, 141);
+
+    // Widow pull-back check: 4-line paragraph where 3 lines (90px) fit on Page 1 (leaving 1 widow line)
+    // With widowOrphanControl: true -> pulls 1 line to Page 2 for a clean 2 + 2 split!
+    const widowBlocks: FlowMeasuredBlock[] = [
+      { pos: 0, nodeSize: 100, height: 750, marginTop: 0, marginBottom: 16, isManualBreak: false },
+      {
+        pos: 100,
+        nodeSize: 160,
+        height: 120,
+        marginTop: 0,
+        marginBottom: 16,
+        isManualBreak: false,
+        splittable: true,
+        lines,
+      },
+    ];
+    const widowProtected = computeMarginAwarePagination(widowBlocks, {
+      ...DEFAULT_PAGE_SETUP,
+      widowOrphanControl: true,
+    });
+    assert.equal(widowProtected.autoBreaks[0].isInlineSplit, true);
+    assert.equal(widowProtected.autoBreaks[0].pos, 181); // 2 lines on Page 1, 2 lines on Page 2
+  });
+
+  it('splits an ultra-long paragraph seamlessly across 3 pages', () => {
+    // 65 lines * 30px = 1950px -> Page 1 fits 28 lines (840px), Page 2 fits 28 lines (840px), Page 3 gets 9 lines (270px)
+    const giantLines = Array.from({ length: 65 }, (_, idx) => ({
+      startPos: 1 + idx * 30,
+      height: 30,
+    }));
+    const blocks: FlowMeasuredBlock[] = [
+      {
+        pos: 0,
+        nodeSize: 2000,
+        height: 1950,
+        marginTop: 0,
+        marginBottom: 16,
+        isManualBreak: false,
+        splittable: true,
+        lines: giantLines,
+      },
+    ];
+    const plan = computeMarginAwarePagination(blocks, DEFAULT_PAGE_SETUP);
+    assert.equal(plan.totalPages, 3);
+    assert.equal(plan.autoBreaks.length, 2);
+    assert.equal(plan.autoBreaks[0].isInlineSplit, true);
+    assert.equal(plan.autoBreaks[0].pos, 1 + 28 * 30);
+    assert.equal(plan.autoBreaks[1].isInlineSplit, true);
+    assert.equal(plan.autoBreaks[1].pos, 1 + 56 * 30);
+  });
+
+  it('keeps headings attached to the start of the following paragraph (no orphaned headings)', () => {
+    // Block 1 uses 780px + 16px = 796px. Heading is 36px + 12px marginBottom -> fits alone (832px <= 864px),
+    // but its following paragraph needs at least 2 lines (60px) -> 832 + 12 + 60 = 904 > 864 -> move heading to Page 2!
+    const blocks: FlowMeasuredBlock[] = [
+      { pos: 0, nodeSize: 100, height: 780, marginTop: 0, marginBottom: 16, isManualBreak: false },
+      {
+        pos: 100,
+        nodeSize: 40,
+        height: 36,
+        marginTop: 16,
+        marginBottom: 12,
+        isManualBreak: false,
+        isHeading: true,
+      },
+      {
+        pos: 140,
+        nodeSize: 200,
+        height: 150,
+        marginTop: 0,
+        marginBottom: 16,
+        isManualBreak: false,
+        splittable: true,
+        lines: Array.from({ length: 5 }, (_, idx) => ({ startPos: 141 + idx * 30, height: 30 })),
+      },
+    ];
+
+    const plan = computeMarginAwarePagination(blocks, DEFAULT_PAGE_SETUP);
+    assert.equal(plan.totalPages, 2);
+    assert.equal(plan.autoBreaks.length, 1);
+    assert.equal(plan.autoBreaks[0].pos, 100); // Break occurs BEFORE the heading!
+    assert.notEqual(plan.autoBreaks[0].isInlineSplit, true);
+  });
 });
 
 describe('estimatePaginationForSetup (Pageless mode page count)', () => {

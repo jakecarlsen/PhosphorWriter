@@ -18,6 +18,7 @@ export const DEFAULT_PAGE_SETUP: PageSetupConfig = {
   marginRight: 1,
   marginBottom: 1,
   marginLeft: 1,
+  widowOrphanControl: true,
 };
 
 export const MARGIN_PRESETS: Array<{
@@ -102,6 +103,8 @@ export function normalizePageSetup(raw?: Partial<PageSetupConfig> | null): PageS
     marginBottom = roundInch(Math.max(0.25, maxVertSum - marginTop));
   }
 
+  const widowOrphanControl = raw?.widowOrphanControl !== false;
+
   return {
     paperSize,
     orientation,
@@ -109,6 +112,7 @@ export function normalizePageSetup(raw?: Partial<PageSetupConfig> | null): PageS
     marginRight,
     marginBottom,
     marginLeft,
+    widowOrphanControl,
   };
 }
 
@@ -147,7 +151,8 @@ export function getPageLayoutPx(setup: PageSetupConfig): PageLayoutPx {
 export function buildDynamicPrintCss(setup: PageSetupConfig): string {
   const norm = normalizePageSetup(setup);
   const { widthIn, heightIn } = getPaperDimensionsIn(norm.paperSize, norm.orientation);
-  return `@media print { @page { size: ${widthIn}in ${heightIn}in; margin: ${norm.marginTop}in ${norm.marginRight}in ${norm.marginBottom}in ${norm.marginLeft}in; } }`;
+  const minLines = norm.widowOrphanControl === false ? 1 : 2;
+  return `@media print { @page { size: ${widthIn}in ${heightIn}in; margin: ${norm.marginTop}in ${norm.marginRight}in ${norm.marginBottom}in ${norm.marginLeft}in; } .pw-editor-content p, .pw-editor-content li, .pw-editor-content blockquote { orphans: ${minLines}; widows: ${minLines}; break-inside: auto; page-break-inside: auto; } .pw-editor-content h1, .pw-editor-content h2, .pw-editor-content h3, .pw-editor-content h4, .pw-editor-content h5, .pw-editor-content h6, .pw-editor-content .pw-heading { break-after: avoid; page-break-after: avoid; } }`;
 }
 
 export function formatMarginSummary(setup: PageSetupConfig): string {

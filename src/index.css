@@ -1051,6 +1051,18 @@ body,
   box-sizing: border-box;
   user-select: none;
   pointer-events: none;
+  text-indent: 0;
+  font-style: normal;
+  font-weight: 400;
+  font-size: 16px;
+  line-height: 1;
+  letter-spacing: normal;
+  text-align: center;
+}
+
+.pw-print-sheet .pw-editor-content .pw-auto-page-break-spacer.pw-auto-page-break-inline {
+  margin-left: calc(-1 * var(--page-pad-left, 96px) - var(--pw-inline-extra-left, 0px));
+  margin-right: calc(-1 * var(--page-pad-right, 96px) - var(--pw-inline-extra-right, 0px));
 }
 
 .pw-print-sheet .pw-editor-content .pw-page-break-bar,
@@ -1096,6 +1108,11 @@ body,
   .pw-print-sheet .pw-editor-content .pw-auto-page-break-spacer {
     margin-left: -1.25rem;
     margin-right: -1.25rem;
+  }
+
+  .pw-print-sheet .pw-editor-content .pw-auto-page-break-spacer.pw-auto-page-break-inline {
+    margin-left: calc(-1.25rem - var(--pw-inline-extra-left, 0px));
+    margin-right: calc(-1.25rem - var(--pw-inline-extra-right, 0px));
   }
 }
 
