@@ -1,14 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
+  AlertTriangle,
   Check,
   Cloud,
   Copy,
   Cpu,
+  Download,
   HardDrive,
   Keyboard,
   Laptop,
   Loader2,
   RefreshCw,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import type { AiSettings } from '../types/editor';
@@ -17,6 +20,17 @@ import {
   unloadOllamaModel,
   type OllamaModelInfo,
 } from '../services/aiService';
+import {
+  cancelModelDownloadJob,
+  dismissModelDownloadJob,
+  getModelDownloadJobsSnapshot,
+  onOllamaModelPulled,
+  retryModelDownloadJob,
+  startOllamaModelPull,
+  subscribeModelDownloads,
+} from '../services/modelDownloadManager';
+import { formatModelSize } from '../utils/localModelCatalog';
+import { formatDownloadSpeed, formatEta } from '../utils/modelDownloadLogic';
 import { PWAInstallButton } from './PWAInstallButton';
 import { EmbeddedModelManager } from './EmbeddedModelManager';
 
@@ -133,7 +147,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [ollamaMessage, setOllamaMessage] = useState<string | null>(null);
   const [ollamaError, setOllamaError] = useState<string | null>(null);
 
+  const downloadJobs = useSyncExternalStore(
+    subscribeModelDownloads,
+    getModelDownloadJobsSnapshot,
+    getModelDownloadJobsSnapshot
+  );
+
+  const ollamaJobs = useMemo(
+    () => downloadJobs.filter((j) => j.kind === 'ollama-pull'),
+    [downloadJobs]
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    return onOllamaModelPulled((modelTag) => {
+      setOllamaMessage(`Downloaded ${modelTag} — ready to use in PhosphorWrite.`);
+      setOllamaError(null);
+      void fetchOllamaModels(settings.ollamaBaseUrl)
+        .then((models) => setOllamaModels(models))
+        .catch(() => null);
+    });
+  }, [isOpen, settings.ollamaBaseUrl]);
+
   if (!isOpen) return null;
+
+  const handlePullOllamaModel = (modelTag: string) => {
+    const clean = modelTag.trim();
+    if (!clean) return;
+    setOllamaError(null);
+    setOllamaMessage(
+      `Downloading ${clean} in the background — you can close this window and keep writing while tracking progress in the bottom bar.`
+    );
+    startOllamaModelPull(settings.ollamaBaseUrl, clean);
+  };
+
+  const handleSwitchToOllamaAndPull = (ollamaTag: string, dismissJobId?: string) => {
+    if (dismissJobId) {
+      dismissModelDownloadJob(dismissJobId);
+    }
+    const isRewriteTag = /12b|26b|27b|14b/i.test(ollamaTag);
+    onUpdateSettings({
+      ...settings,
+      provider: 'ollama',
+      ...(isRewriteTag ? { ollamaRewriteModel: ollamaTag } : { ollamaModel: ollamaTag }),
+    });
+    startOllamaModelPull(settings.ollamaBaseUrl, ollamaTag);
+    setOllamaMessage(
+      `Switched to Local Ollama and started downloading ${ollamaTag} in the background.`
+    );
+  };
+
+  const getOllamaJobForTag = (tag: string) => {
+    const clean = tag.trim();
+    if (!clean) return null;
+    return ollamaJobs.find((j) => j.targetName === clean) ?? null;
+  };
 
   const handleFreeRamNow = async () => {
     setUnloadingRam(true);
@@ -166,7 +234,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const models = await fetchOllamaModels(settings.ollamaBaseUrl);
       setOllamaModels(models);
       if (models.length === 0) {
-        setOllamaMessage('Connected to Ollama, but no models are pulled yet. Run "ollama pull gemma4:e4b".');
+        setOllamaMessage('Connected to Ollama, but no models are pulled yet. Click Download next to any model above.');
       } else {
         setOllamaMessage(`Connected. Found ${models.length} installed local model${models.length === 1 ? '' : 's'}.`);
       }
@@ -322,6 +390,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <EmbeddedModelManager
                   settings={settings}
                   onUpdateSettings={onUpdateSettings}
+                  onPullViaOllama={handleSwitchToOllamaAndPull}
                 />
               ) : settings.provider === 'ollama' ? (
                 <div
@@ -352,110 +421,295 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   {/* Dual-Model Selection: Fast Proofread vs Capable Rewrite */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <div
-                      className="space-y-2 p-3 rounded border"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border-subtle)',
-                      }}
-                    >
-                      <label className="block space-y-1">
-                        <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                          1. Real-Time Proofread Model (Fast)
-                        </span>
-                        <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          Used for spelling &amp; grammar while you type
-                        </span>
-                        <input
-                          type="text"
-                          value={settings.ollamaModel}
-                          onChange={(e) =>
-                            onUpdateSettings({ ...settings, ollamaModel: e.target.value })
-                          }
-                          placeholder="gemma4:e4b"
-                          className="w-full h-8 px-2.5 rounded border font-mono text-xs"
+                    {(() => {
+                      const proofreadJob = getOllamaJobForTag(settings.ollamaModel);
+                      const isProofreadPulling =
+                        proofreadJob?.status === 'connecting' ||
+                        proofreadJob?.status === 'downloading' ||
+                        proofreadJob?.status === 'verifying';
+                      return (
+                        <div
+                          className="space-y-2 p-3 rounded border"
                           style={{
-                            backgroundColor: 'var(--bg-sheet)',
-                            borderColor: 'var(--border-strong)',
-                            color: 'var(--text-primary)',
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
                           }}
-                        />
-                      </label>
-                      <div className="flex flex-wrap gap-1">
-                        {RECOMMENDED_PROOFREAD_MODELS.map(({ tag, note }) => (
-                          <button
-                            key={tag}
-                            type="button"
-                            onClick={() => onUpdateSettings({ ...settings, ollamaModel: tag })}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[10px] cursor-pointer"
-                            style={{
-                              backgroundColor:
-                                settings.ollamaModel === tag ? 'var(--accent)' : 'var(--bg-elevated)',
-                              color:
-                                settings.ollamaModel === tag ? 'var(--accent-fg)' : 'var(--text-secondary)',
-                              borderColor:
-                                settings.ollamaModel === tag ? 'var(--accent)' : 'var(--border-subtle)',
-                            }}
-                          >
-                            <span>{tag}</span>
-                            <span className="opacity-70">({note})</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                        >
+                          <label className="block space-y-1">
+                            <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                              1. Real-Time Proofread Model (Fast)
+                            </span>
+                            <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              Used for spelling &amp; grammar while you type
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={settings.ollamaModel}
+                                onChange={(e) =>
+                                  onUpdateSettings({ ...settings, ollamaModel: e.target.value })
+                                }
+                                placeholder="gemma4:e4b"
+                                className="min-w-0 flex-1 h-8 px-2.5 rounded border font-mono text-xs"
+                                style={{
+                                  backgroundColor: 'var(--bg-sheet)',
+                                  borderColor: 'var(--border-strong)',
+                                  color: 'var(--text-primary)',
+                                }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handlePullOllamaModel(settings.ollamaModel)}
+                                disabled={isProofreadPulling || !settings.ollamaModel.trim()}
+                                aria-label={`Download proofread model ${settings.ollamaModel || 'selected'}`}
+                                className="inline-flex items-center gap-1 h-8 px-2.5 rounded border text-[11px] font-medium cursor-pointer disabled:opacity-50 shrink-0"
+                                style={{
+                                  backgroundColor: isProofreadPulling ? 'var(--accent-soft)' : 'var(--bg-elevated)',
+                                  borderColor: isProofreadPulling ? 'var(--accent)' : 'var(--border-strong)',
+                                  color: isProofreadPulling ? 'var(--accent)' : 'var(--text-primary)',
+                                }}
+                              >
+                                {isProofreadPulling ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Download className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {isProofreadPulling ? `${proofreadJob?.percent ?? 0}%` : 'Download'}
+                                </span>
+                              </button>
+                            </div>
+                          </label>
+                          <div className="flex flex-wrap gap-1">
+                            {RECOMMENDED_PROOFREAD_MODELS.map(({ tag, note }) => (
+                              <button
+                                key={tag}
+                                type="button"
+                                onClick={() => onUpdateSettings({ ...settings, ollamaModel: tag })}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[10px] cursor-pointer"
+                                style={{
+                                  backgroundColor:
+                                    settings.ollamaModel === tag ? 'var(--accent)' : 'var(--bg-elevated)',
+                                  color:
+                                    settings.ollamaModel === tag ? 'var(--accent-fg)' : 'var(--text-secondary)',
+                                  borderColor:
+                                    settings.ollamaModel === tag ? 'var(--accent)' : 'var(--border-subtle)',
+                                }}
+                              >
+                                <span>{tag}</span>
+                                <span className="opacity-70">({note})</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
-                    <div
-                      className="space-y-2 p-3 rounded border"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border-subtle)',
-                      }}
-                    >
-                      <label className="block space-y-1">
-                        <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                          2. AI Rewrite Model (Capable)
-                        </span>
-                        <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          Used on demand when you request rewrites
-                        </span>
-                        <input
-                          type="text"
-                          value={settings.ollamaRewriteModel}
-                          onChange={(e) =>
-                            onUpdateSettings({ ...settings, ollamaRewriteModel: e.target.value })
-                          }
-                          placeholder="gemma4:12b"
-                          className="w-full h-8 px-2.5 rounded border font-mono text-xs"
+                    {(() => {
+                      const rewriteJob = getOllamaJobForTag(settings.ollamaRewriteModel);
+                      const isRewritePulling =
+                        rewriteJob?.status === 'connecting' ||
+                        rewriteJob?.status === 'downloading' ||
+                        rewriteJob?.status === 'verifying';
+                      return (
+                        <div
+                          className="space-y-2 p-3 rounded border"
                           style={{
-                            backgroundColor: 'var(--bg-sheet)',
-                            borderColor: 'var(--border-strong)',
-                            color: 'var(--text-primary)',
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
                           }}
-                        />
-                      </label>
-                      <div className="flex flex-wrap gap-1">
-                        {RECOMMENDED_REWRITE_MODELS.map(({ tag, note }) => (
-                          <button
-                            key={tag}
-                            type="button"
-                            onClick={() => onUpdateSettings({ ...settings, ollamaRewriteModel: tag })}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[10px] cursor-pointer"
+                        >
+                          <label className="block space-y-1">
+                            <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                              2. AI Rewrite Model (Capable)
+                            </span>
+                            <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              Used on demand when you request rewrites
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={settings.ollamaRewriteModel}
+                                onChange={(e) =>
+                                  onUpdateSettings({ ...settings, ollamaRewriteModel: e.target.value })
+                                }
+                                placeholder="gemma4:12b"
+                                className="min-w-0 flex-1 h-8 px-2.5 rounded border font-mono text-xs"
+                                style={{
+                                  backgroundColor: 'var(--bg-sheet)',
+                                  borderColor: 'var(--border-strong)',
+                                  color: 'var(--text-primary)',
+                                }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handlePullOllamaModel(settings.ollamaRewriteModel)}
+                                disabled={isRewritePulling || !settings.ollamaRewriteModel.trim()}
+                                aria-label={`Download rewrite model ${settings.ollamaRewriteModel || 'selected'}`}
+                                className="inline-flex items-center gap-1 h-8 px-2.5 rounded border text-[11px] font-medium cursor-pointer disabled:opacity-50 shrink-0"
+                                style={{
+                                  backgroundColor: isRewritePulling ? 'var(--accent-soft)' : 'var(--bg-elevated)',
+                                  borderColor: isRewritePulling ? 'var(--accent)' : 'var(--border-strong)',
+                                  color: isRewritePulling ? 'var(--accent)' : 'var(--text-primary)',
+                                }}
+                              >
+                                {isRewritePulling ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Download className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {isRewritePulling ? `${rewriteJob?.percent ?? 0}%` : 'Download'}
+                                </span>
+                              </button>
+                            </div>
+                          </label>
+                          <div className="flex flex-wrap gap-1">
+                            {RECOMMENDED_REWRITE_MODELS.map(({ tag, note }) => (
+                              <button
+                                key={tag}
+                                type="button"
+                                onClick={() => onUpdateSettings({ ...settings, ollamaRewriteModel: tag })}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[10px] cursor-pointer"
+                                style={{
+                                  backgroundColor:
+                                    settings.ollamaRewriteModel === tag ? 'var(--accent)' : 'var(--bg-elevated)',
+                                  color:
+                                    settings.ollamaRewriteModel === tag ? 'var(--accent-fg)' : 'var(--text-secondary)',
+                                  borderColor:
+                                    settings.ollamaRewriteModel === tag ? 'var(--accent)' : 'var(--border-subtle)',
+                                }}
+                              >
+                                <span>{tag}</span>
+                                <span className="opacity-70">({note})</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Live Background Ollama Download Status (continues if modal closes) */}
+                  {ollamaJobs.length > 0 && (
+                    <div className="space-y-2">
+                      {ollamaJobs.map((job) => {
+                        const active =
+                          job.status === 'connecting' ||
+                          job.status === 'downloading' ||
+                          job.status === 'verifying';
+                        const errored = job.status === 'error';
+                        const speed = formatDownloadSpeed(job.speedBytesPerSec);
+                        const eta = formatEta(job.etaSeconds);
+                        return (
+                          <div
+                            key={job.id}
+                            role={errored ? 'alert' : 'status'}
+                            className="p-3 rounded border space-y-1.5"
                             style={{
-                              backgroundColor:
-                                settings.ollamaRewriteModel === tag ? 'var(--accent)' : 'var(--bg-elevated)',
-                              color:
-                                settings.ollamaRewriteModel === tag ? 'var(--accent-fg)' : 'var(--text-secondary)',
-                              borderColor:
-                                settings.ollamaRewriteModel === tag ? 'var(--accent)' : 'var(--border-subtle)',
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: errored
+                                ? 'var(--danger)'
+                                : active
+                                  ? 'var(--accent)'
+                                  : 'var(--border-strong)',
                             }}
                           >
-                            <span>{tag}</span>
-                            <span className="opacity-70">({note})</span>
-                          </button>
-                        ))}
-                      </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                {active && (
+                                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" style={{ color: 'var(--accent)' }} />
+                                )}
+                                {errored && (
+                                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--danger)' }} />
+                                )}
+                                {job.status === 'completed' && (
+                                  <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                                )}
+                                <span className="font-mono font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                                  {job.title}
+                                </span>
+                                <span style={{ color: errored ? 'var(--danger)' : 'var(--text-secondary)' }}>
+                                  {errored ? job.error : job.stageLabel}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 font-mono shrink-0">
+                                {active && job.totalBytes > 0 && (
+                                  <span style={{ color: 'var(--text-muted)' }}>
+                                    {formatModelSize(job.downloadedBytes)} / {formatModelSize(job.totalBytes)} ({job.percent}%)
+                                  </span>
+                                )}
+                                {active && speed && (
+                                  <span style={{ color: 'var(--text-muted)' }}>{speed}</span>
+                                )}
+                                {active && eta && (
+                                  <span style={{ color: 'var(--text-muted)' }}>{eta}</span>
+                                )}
+                                {errored && job.retryMeta && (
+                                  <button
+                                    type="button"
+                                    onClick={() => retryModelDownloadJob(job.id)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] cursor-pointer"
+                                    style={{
+                                      borderColor: 'var(--accent)',
+                                      color: 'var(--accent)',
+                                      backgroundColor: 'var(--accent-soft)',
+                                    }}
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Retry</span>
+                                  </button>
+                                )}
+                                {active ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => cancelModelDownloadJob(job.id)}
+                                    className="px-2 py-0.5 rounded border text-[10px] cursor-pointer"
+                                    style={{
+                                      borderColor: 'var(--border-strong)',
+                                      color: 'var(--danger)',
+                                      backgroundColor: 'var(--bg-elevated)',
+                                    }}
+                                  >
+                                    Cancel
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => dismissModelDownloadJob(job.id)}
+                                    aria-label={`Dismiss status for ${job.title}`}
+                                    className="p-0.5 rounded cursor-pointer"
+                                    style={{ color: 'var(--text-muted)' }}
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {active && (
+                              <div
+                                className="h-1.5 w-full rounded overflow-hidden"
+                                style={{ backgroundColor: 'var(--bg-canvas)' }}
+                              >
+                                <div
+                                  className="h-full transition-all"
+                                  style={{
+                                    width: `${Math.max(4, job.percent)}%`,
+                                    backgroundColor: 'var(--accent)',
+                                  }}
+                                />
+                              </div>
+                            )}
+                            {errored && job.helpHint && (
+                              <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                                {job.helpHint}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
-                  </div>
+                  )}
 
                   {/* Single-Model RAM Swap Toggle for 16-18GB Apple Silicon Macs */}
                   <div

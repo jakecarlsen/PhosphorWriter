@@ -241,6 +241,80 @@ async function createServer() {
     }
   });
 
+  app.post('/api/ollama/pull', async (req, res) => {
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    });
+
+    try {
+      const baseUrl = validateLocalOllamaUrl(req.body?.baseUrl);
+      const { model } = req.body ?? {};
+      if (typeof model !== 'string' || !model.trim()) {
+        return res.status(400).json({ error: 'Specify an Ollama model tag to download (e.g. gemma4:e4b).' });
+      }
+
+      const upstream = await fetch(`${baseUrl}/api/pull`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: model.trim(), stream: true }),
+        signal: controller.signal,
+      });
+
+      if (!upstream.ok) {
+        const bodyText = await upstream.text().catch(() => '');
+        return res.status(upstream.status).json({
+          error: bodyText.trim() || `Ollama returned HTTP ${upstream.status} while pulling ${model.trim()}.`,
+        });
+      }
+
+      if (!upstream.body) {
+        return res.status(502).json({ error: 'Ollama returned an empty download stream.' });
+      }
+
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0 && !res.writableEnded) {
+            res.write(Buffer.from(value));
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+
+      if (!res.writableEnded) {
+        res.end();
+      }
+      return undefined;
+    } catch (error) {
+      if (controller.signal.aborted) {
+        if (!res.writableEnded) res.end();
+        return undefined;
+      }
+      const message = error instanceof Error ? error.message : 'Could not reach local Ollama instance.';
+      if (!res.headersSent) {
+        return res.status(503).json({
+          error: `Could not reach Ollama (${message}). Ensure Ollama is running locally ("ollama serve").`,
+        });
+      }
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify({ error: message })}\n`);
+        res.end();
+      }
+      return undefined;
+    }
+  });
+
   app.post('/api/ollama/chat', async (req, res) => {
     try {
       const baseUrl = validateLocalOllamaUrl(req.body?.baseUrl);

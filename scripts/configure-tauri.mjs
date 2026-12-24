@@ -692,18 +692,27 @@ async fn download_local_model(
             }
         });
 
-        let status = Command::new("curl")
+        let output = Command::new("curl")
             .args(["-fL", "--retry", "2", "--silent", "--show-error", "-o"])
             .arg(&tmp_clone)
             .arg(&url)
-            .status()
+            .output()
             .map_err(|e| format!("Failed to start curl download: {}", e))?;
 
         done.store(true, Ordering::Relaxed);
         let _ = poller.join();
 
-        if !status.success() {
+        if !output.status.success() {
             let _ = fs::remove_file(&tmp_clone);
+            let stderr_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let detail = if !stderr_text.is_empty() {
+                stderr_text
+            } else {
+                format!(
+                    "Download failed (curl exit {}). Check internet connection or Hugging Face availability.",
+                    output.status
+                )
+            };
             let _ = app_clone.emit(
                 "embedded-model-download-progress",
                 DownloadProgressPayload {
@@ -712,10 +721,10 @@ async fn download_local_model(
                     total_bytes: expected_bytes,
                     percent: 0,
                     status: "error".to_string(),
-                    message: Some("Download failed. Check internet connection or Hugging Face availability.".to_string()),
+                    message: Some(detail.clone()),
                 },
             );
-            return Err(format!("Model download failed (curl exit {}).", status));
+            return Err(detail);
         }
 
         fs::rename(&tmp_clone, &final_clone)

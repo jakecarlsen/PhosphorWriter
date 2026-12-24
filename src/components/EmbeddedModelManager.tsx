@@ -1,14 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
+  AlertTriangle,
   ArrowUpCircle,
   Check,
   Download,
+  ExternalLink,
   FolderOpen,
   HardDrive,
   Loader2,
   RefreshCw,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { AiSettings, InstalledLocalModel } from '../types/editor';
 import {
@@ -21,28 +24,46 @@ import {
   type GemmaCatalogResponse,
 } from '../utils/localModelCatalog';
 import {
+  formatDownloadSpeed,
+  formatEta,
+} from '../utils/modelDownloadLogic';
+import {
   checkGemmaAndEngineUpdates,
   deleteLocalModel,
-  downloadLocalModel,
   getEmbeddedAiStatus,
   pickLocalGgufModel,
   stopEmbeddedServer,
-  updateLlamaEngine,
   type EmbeddedAiStatus,
-  type ModelDownloadProgressEvent,
 } from '../services/embeddedAiService';
+import {
+  cancelModelDownloadJob,
+  dismissModelDownloadJob,
+  getModelDownloadJobsSnapshot,
+  onEmbeddedEngineUpdated,
+  onEmbeddedModelInstalled,
+  startEmbeddedEngineUpdate,
+  startEmbeddedModelDownload,
+  subscribeModelDownloads,
+} from '../services/modelDownloadManager';
 import { isTauriRuntime } from '../services/aiService';
 
 interface EmbeddedModelManagerProps {
   settings: AiSettings;
   onUpdateSettings: (next: AiSettings) => void;
+  onPullViaOllama?: (ollamaTag: string, dismissJobId?: string) => void;
 }
 
 export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
   settings,
   onUpdateSettings,
+  onPullViaOllama,
 }) => {
   const inTauri = isTauriRuntime();
+  const downloadJobs = useSyncExternalStore(
+    subscribeModelDownloads,
+    getModelDownloadJobsSnapshot,
+    getModelDownloadJobsSnapshot
+  );
   const [status, setStatus] = useState<EmbeddedAiStatus | null>(null);
   const [catalogResponse, setCatalogResponse] = useState<GemmaCatalogResponse>({
     checkedAt: 0,
@@ -52,11 +73,40 @@ export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
     engineRelease: null,
   });
   const [checkingUpdates, setCheckingUpdates] = useState(false);
-  const [updatingEngine, setUpdatingEngine] = useState(false);
-  const [downloadingFile, setDownloadingFile] = useState<string | null>(null);
-  const [downloadProgress, setDownloadProgress] = useState<ModelDownloadProgressEvent | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const embeddedJobs = useMemo(
+    () => downloadJobs.filter((j) => j.kind === 'embedded-gguf' || j.kind === 'embedded-engine'),
+    [downloadJobs]
+  );
+
+  const activeGgufJob = useMemo(
+    () =>
+      embeddedJobs.find(
+        (j) =>
+          j.kind === 'embedded-gguf' &&
+          (j.status === 'connecting' || j.status === 'downloading' || j.status === 'verifying')
+      ) ?? null,
+    [embeddedJobs]
+  );
+
+  const activeEngineJob = useMemo(
+    () =>
+      embeddedJobs.find(
+        (j) =>
+          j.kind === 'embedded-engine' &&
+          (j.status === 'connecting' || j.status === 'downloading' || j.status === 'verifying')
+      ) ?? null,
+    [embeddedJobs]
+  );
+
+  const latestEmbeddedErrorJob = useMemo(
+    () => embeddedJobs.find((j) => j.status === 'error') ?? null,
+    [embeddedJobs]
+  );
+
+  const updatingEngine = Boolean(activeEngineJob);
 
   const refreshStatus = async () => {
     const next = await getEmbeddedAiStatus(settings.embeddedServerPort || 11435);
@@ -65,6 +115,18 @@ export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
 
   useEffect(() => {
     void refreshStatus();
+    const unsubModel = onEmbeddedModelInstalled((installed) => {
+      void refreshStatus();
+      setNotice(`Downloaded ${installed.name || installed.fileName} into PhosphorWrite local storage.`);
+    });
+    const unsubEngine = onEmbeddedEngineUpdated((version) => {
+      void refreshStatus();
+      setNotice(`Built-in llama-server updated to ${version}. Ready for latest Gemma releases.`);
+    });
+    return () => {
+      unsubModel();
+      unsubEngine();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -147,43 +209,14 @@ export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
     }
   };
 
-  const handleDownloadModel = async (entry: GemmaCatalogEntry) => {
+  const handleDownloadModel = (entry: GemmaCatalogEntry) => {
     setError(null);
     setNotice(null);
-    setDownloadingFile(entry.fileName);
-    setDownloadProgress({
-      fileName: entry.fileName,
-      downloadedBytes: 0,
-      totalBytes: entry.sizeBytes,
-      percent: 0,
-      status: 'downloading',
-    });
-
-    try {
-      const installed = await downloadLocalModel(entry, (ev) => {
-        setDownloadProgress(ev);
-      });
-      const prevMeta = (settings.embeddedModelsMetadata ?? []).filter(
-        (m) => m.filePath !== installed.filePath
+    startEmbeddedModelDownload(entry);
+    if (inTauri) {
+      setNotice(
+        `Downloading ${entry.displayName} in the background — you can close this window and keep writing.`
       );
-      const nextSettings: AiSettings = {
-        ...settings,
-        embeddedModelsMetadata: [installed, ...prevMeta],
-        ...(entry.slot === 'proofread' && !settings.embeddedProofreadModelPath
-          ? { embeddedProofreadModelPath: installed.filePath }
-          : {}),
-        ...(entry.slot === 'rewrite' && !settings.embeddedRewriteModelPath
-          ? { embeddedRewriteModelPath: installed.filePath }
-          : {}),
-      };
-      onUpdateSettings(nextSettings);
-      await refreshStatus();
-      setNotice(`Downloaded ${entry.displayName} into PhosphorWrite local storage.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Download failed.');
-    } finally {
-      setDownloadingFile(null);
-      setDownloadProgress(null);
     }
   };
 
@@ -216,21 +249,15 @@ export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
     }
   };
 
-  const handleUpdateEngine = async () => {
+  const handleUpdateEngine = () => {
     if (!catalogResponse.engineRelease) return;
-    setUpdatingEngine(true);
     setError(null);
     setNotice(null);
-    try {
-      const res = await updateLlamaEngine(catalogResponse.engineRelease);
-      await refreshStatus();
+    startEmbeddedEngineUpdate(catalogResponse.engineRelease);
+    if (inTauri) {
       setNotice(
-        `Built-in llama-server updated to ${res.engineVersion}. Ready for latest Gemma releases.`
+        `Updating llama-server (${catalogResponse.engineRelease.tag}) in the background — you can close this window and keep writing.`
       );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Engine update failed.');
-    } finally {
-      setUpdatingEngine(false);
     }
   };
 
@@ -450,7 +477,7 @@ export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
         </div>
       </div>
 
-      {/* Live Feedback & Download Progress */}
+      {/* Live Feedback & Background Download Progress */}
       {notice && (
         <p role="status" className="text-xs" style={{ color: 'var(--accent)' }}>
           {notice}
@@ -467,7 +494,7 @@ export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
         </p>
       )}
 
-      {downloadProgress && downloadingFile && (
+      {activeGgufJob && (
         <div
           className="p-3 rounded border space-y-1.5"
           style={{
@@ -475,12 +502,38 @@ export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
             borderColor: 'var(--accent)',
           }}
         >
-          <div className="flex items-center justify-between text-[11px] font-mono">
-            <span className="truncate">{downloadProgress.fileName}</span>
-            <span>
-              {formatModelSize(downloadProgress.downloadedBytes)} /{' '}
-              {formatModelSize(downloadProgress.totalBytes)} ({downloadProgress.percent}%)
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <span className="truncate font-semibold" style={{ color: 'var(--text-primary)' }}>
+              {activeGgufJob.title} · {activeGgufJob.stageLabel}
             </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span>
+                {formatModelSize(activeGgufJob.downloadedBytes)} /{' '}
+                {formatModelSize(activeGgufJob.totalBytes)} ({activeGgufJob.percent}%)
+              </span>
+              {formatDownloadSpeed(activeGgufJob.speedBytesPerSec) && (
+                <span style={{ color: 'var(--text-muted)' }}>
+                  · {formatDownloadSpeed(activeGgufJob.speedBytesPerSec)}
+                </span>
+              )}
+              {formatEta(activeGgufJob.etaSeconds) && (
+                <span style={{ color: 'var(--text-muted)' }}>
+                  · {formatEta(activeGgufJob.etaSeconds)}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => cancelModelDownloadJob(activeGgufJob.id)}
+                className="px-1.5 py-0.5 rounded border text-[10px] cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--danger)',
+                  backgroundColor: 'var(--bg-elevated)',
+                }}
+              >
+                Cancel
+              </button>
+            </div>
           </div>
           <div
             className="h-1.5 w-full rounded overflow-hidden"
@@ -489,11 +542,14 @@ export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
             <div
               className="h-full transition-all"
               style={{
-                width: `${Math.max(3, downloadProgress.percent)}%`,
+                width: `${Math.max(4, activeGgufJob.percent)}%`,
                 backgroundColor: 'var(--accent)',
               }}
             />
           </div>
+          <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+            Running in background — closing this window will not stop the download.
+          </p>
         </div>
       )}
 
@@ -585,9 +641,87 @@ export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
           </span>
         </div>
 
+        {latestEmbeddedErrorJob && (
+          <div
+            role="alert"
+            className="p-3 rounded border space-y-2"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--danger)',
+            }}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle
+                  className="w-4 h-4 shrink-0 mt-0.5"
+                  style={{ color: 'var(--danger)' }}
+                />
+                <div className="space-y-0.5 min-w-0">
+                  <p className="font-semibold text-xs" style={{ color: 'var(--danger)' }}>
+                    {latestEmbeddedErrorJob.error || 'Download failed.'}
+                  </p>
+                  {latestEmbeddedErrorJob.helpHint && (
+                    <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      {latestEmbeddedErrorJob.helpHint}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => dismissModelDownloadJob(latestEmbeddedErrorJob.id)}
+                aria-label="Dismiss download error"
+                className="inline-flex items-center justify-center w-6 h-6 rounded cursor-pointer shrink-0"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {latestEmbeddedErrorJob.fallbackOllamaTag && onPullViaOllama && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPullViaOllama(
+                      latestEmbeddedErrorJob.fallbackOllamaTag!,
+                      latestEmbeddedErrorJob.id
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--accent)',
+                    color: 'var(--accent-fg)',
+                    borderColor: 'var(--accent)',
+                  }}
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Pull {latestEmbeddedErrorJob.fallbackOllamaTag} via Local Ollama</span>
+                </button>
+              )}
+              {latestEmbeddedErrorJob.fallbackDownloadUrl && (
+                <a
+                  href={latestEmbeddedErrorJob.fallbackDownloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  download={latestEmbeddedErrorJob.targetName}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    color: 'var(--text-primary)',
+                    borderColor: 'var(--border-strong)',
+                  }}
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>Download .gguf in Browser</span>
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="space-y-1.5">
           {assessments.map(({ entry, status: updateState, reason }) => {
-            const isDownloadingThis = downloadingFile === entry.fileName;
+            const isDownloadingThis = activeGgufJob?.targetName === entry.fileName;
             const isInstalled = updateState === 'up-to-date';
             const isUpgrade =
               updateState === 'revision-update' || updateState === 'new-generation';
@@ -628,7 +762,7 @@ export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
                   ) : (
                     <button
                       type="button"
-                      disabled={Boolean(downloadingFile)}
+                      disabled={Boolean(activeGgufJob)}
                       onClick={() => handleDownloadModel(entry)}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer disabled:opacity-50"
                       style={{
@@ -644,7 +778,7 @@ export const EmbeddedModelManager: React.FC<EmbeddedModelManagerProps> = ({
                       )}
                       <span>
                         {isDownloadingThis
-                          ? 'Downloading…'
+                          ? `Downloading (${activeGgufJob?.percent ?? 0}%)`
                           : updateState === 'new-generation'
                             ? `Upgrade to Gemma ${entry.generation}`
                             : updateState === 'revision-update'

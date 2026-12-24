@@ -979,6 +979,10 @@ body,
   transition: padding 140ms ease, max-width 180ms ease;
 }
 
+.pw-print-container {
+  overflow-anchor: none;
+}
+
 .pw-editor-page-host {
   position: relative;
 }

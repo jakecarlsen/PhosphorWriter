@@ -120,7 +120,7 @@ export const PaginationDecorations = Extension.create({
                 Decoration.widget(ab.pos, () => createAutoPageBreakWidget(ab), {
                   side: -1,
                   ignoreSelection: true,
-                  key: `auto-pb-${ab.nextPage}-${ab.pos}-${ab.beforeSpacerPx}-${ab.afterSpacerPx}-${ab.isInlineSplit ? 'in' : 'blk'}-${Math.round(ab.inlineExtraLeftPx ?? 0)}-${Math.round(ab.inlineExtraRightPx ?? 0)}`,
+                  key: `auto-pb-${ab.nextPage}-${ab.beforeSpacerPx}-${ab.afterSpacerPx}-${ab.isInlineSplit ? 'in' : 'blk'}-${Math.round(ab.inlineExtraLeftPx ?? 0)}-${Math.round(ab.inlineExtraRightPx ?? 0)}`,
                 })
               );
             }

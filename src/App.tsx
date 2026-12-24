@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import TextAlign from '@tiptap/extension-text-align';
@@ -140,7 +140,17 @@ import { LeftWorkspaceRail } from './components/LeftWorkspaceRail';
 import { OutlinePaneContent } from './components/OutlinePaneContent';
 import { StoryNotesPanel } from './components/StoryNotesPanel';
 import { FloatingPanelWindow } from './components/FloatingPanelWindow';
+import {
+  cancelModelDownloadJob,
+  dismissModelDownloadJob,
+  getModelDownloadJobsSnapshot,
+  onEmbeddedModelInstalled,
+  retryModelDownloadJob,
+  startOllamaModelPull,
+  subscribeModelDownloads,
+} from './services/modelDownloadManager';
 import { StatusBar, type SaveFeedbackNotice } from './components/StatusBar';
+import { ModelDownloadBar } from './components/ModelDownloadBar';
 import { RewritePromptBar, SideBySideRevisionPane } from './components/RewriteStudio';
 import { EditPassBar } from './components/EditPassBar';
 import { IssuePopover } from './components/IssuePopover';
@@ -314,6 +324,48 @@ export default function App() {
   const [proofreadEnabled, setProofreadEnabled] = useState<boolean>(initialPrefs.proofreadEnabled);
   const [aiSettings, setAiSettings] = useState<AiSettings>(initialPrefs.aiSettings);
 
+  // Persistent background AI model download jobs (survives closing AI & Setup modal)
+  const modelDownloadJobs = useSyncExternalStore(
+    subscribeModelDownloads,
+    getModelDownloadJobsSnapshot,
+    getModelDownloadJobsSnapshot
+  );
+
+  useEffect(() => {
+    return onEmbeddedModelInstalled((installed, entry) => {
+      setAiSettings((prev) => {
+        const prevMeta = (prev.embeddedModelsMetadata ?? []).filter(
+          (m) => m.filePath !== installed.filePath
+        );
+        return {
+          ...prev,
+          embeddedModelsMetadata: [installed, ...prevMeta],
+          ...(entry.slot === 'proofread' && !prev.embeddedProofreadModelPath
+            ? { embeddedProofreadModelPath: installed.filePath }
+            : {}),
+          ...(entry.slot === 'rewrite' && !prev.embeddedRewriteModelPath
+            ? { embeddedRewriteModelPath: installed.filePath }
+            : {}),
+        };
+      });
+    });
+  }, []);
+
+  const handlePullModelViaOllamaFromBar = useCallback(
+    (ollamaTag: string, dismissJobId: string) => {
+      dismissModelDownloadJob(dismissJobId);
+      const isRewriteTag = /12b|26b|27b|14b/i.test(ollamaTag);
+      const baseUrl = aiSettingsRef.current.ollamaBaseUrl;
+      setAiSettings((prev) => ({
+        ...prev,
+        provider: 'ollama',
+        ...(isRewriteTag ? { ollamaRewriteModel: ollamaTag } : { ollamaModel: ollamaTag }),
+      }));
+      startOllamaModelPull(baseUrl, ollamaTag);
+    },
+    []
+  );
+
   // Rewrite permission is strictly OFF by default
   const [rewriteAllowed, setRewriteAllowed] = useState<boolean>(false);
   const [rewritePrompt, setRewritePrompt] = useState<string>('');
@@ -435,6 +487,7 @@ export default function App() {
   const linkedFileHandlesRef = useRef<Map<string, FileSystemFileHandleLike>>(new Map());
 
   const [crtWarmupPulse, setCrtWarmupPulse] = useState<boolean>(false);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const editorHostRef = useRef<HTMLDivElement | null>(null);
   const lastDispatchedPlanRef = useRef<PaginationPlan | null>(null);
   const [paginationPlan, setPaginationPlan] = useState<PaginationPlan | null>(null);
@@ -975,178 +1028,356 @@ export default function App() {
       };
     }
 
-    // Paged Mode: measure intrinsic top-level block heights & CSS vertical margins via nodeDOM
+    // Paged Mode: measure intrinsic top-level block heights & visual paragraph lines WITHOUT ever
+    // mutating .ProseMirror DOM (zero display:none toggling, zero scroll anchoring jumps, zero WKWebView resets)
     let rafId: number | null = null;
+    let typingDebounceId: number | null = null;
+    let measureMirrorEl: HTMLDivElement | null = null;
 
-    const measureParagraphVisualLines = (
-      dom: HTMLElement,
-      domRect: DOMRect,
+    const getMeasureMirror = (pmEl: HTMLElement): HTMLDivElement => {
+      if (!measureMirrorEl) {
+        measureMirrorEl = document.createElement('div');
+        measureMirrorEl.setAttribute('aria-hidden', 'true');
+        measureMirrorEl.className = 'pw-editor-content';
+        measureMirrorEl.style.position = 'fixed';
+        measureMirrorEl.style.left = '-100000px';
+        measureMirrorEl.style.top = '0';
+        measureMirrorEl.style.visibility = 'hidden';
+        measureMirrorEl.style.pointerEvents = 'none';
+        measureMirrorEl.style.zIndex = '-1';
+        measureMirrorEl.style.contain = 'layout style';
+        document.body.appendChild(measureMirrorEl);
+      }
+      const pmCs = window.getComputedStyle(pmEl);
+      const pmWidth = pmEl.getBoundingClientRect().width;
+      measureMirrorEl.style.width = `${pmWidth}px`;
+      measureMirrorEl.style.fontFamily = pmCs.fontFamily;
+      measureMirrorEl.style.fontSize = pmCs.fontSize;
+      measureMirrorEl.style.lineHeight = pmCs.lineHeight;
+      measureMirrorEl.style.letterSpacing = pmCs.letterSpacing;
+      return measureMirrorEl;
+    };
+
+    const measureElementVisualLines = (
+      el: HTMLElement,
+      elRect: DOMRect,
       cs: CSSStyleDeclaration,
-      nodeOffset: number,
-      nodeSize: number
+      pmNode: Parameters<Parameters<typeof editor.state.doc.forEach>[0]>[0],
+      nodeOffset: number
     ): Array<{ startPos: number; height: number }> | undefined => {
-      const contentStart = nodeOffset + 1;
-      const contentEnd = nodeOffset + nodeSize - 1;
-      if (contentEnd <= contentStart + 1) return undefined;
-
       const fontSize = parseFloat(cs.fontSize) || 16.5;
       const computedLineHeight = parseFloat(cs.lineHeight) || fontSize * 1.5;
       const paddingTop = parseFloat(cs.paddingTop) || 0;
       const paddingBottom = parseFloat(cs.paddingBottom) || 0;
-      const innerHeight = Math.max(0, domRect.height - paddingTop - paddingBottom);
+      const innerHeight = Math.max(0, elRect.height - paddingTop - paddingBottom);
 
-      // Fast-path: single-line paragraphs never need binary-search line detection
+      // Fast-path: single-line paragraphs never split
       if (innerHeight <= computedLineHeight * 1.45) return undefined;
 
-      const lastCharPos = contentEnd - 1;
-      const getTop = (pos: number): number | null => {
+      // Collect ProseMirror inline text runs with exact document positions
+      const pmRuns: Array<{ pmStart: number; length: number }> = [];
+      pmNode.forEach((child, relOffset) => {
+        if (child.isText && child.text && child.text.length > 0) {
+          pmRuns.push({ pmStart: nodeOffset + 1 + relOffset, length: child.text.length });
+        }
+      });
+      if (pmRuns.length === 0) return undefined;
+
+      // Walk editable DOM Text nodes inside `el` (skipping any contenteditable="false" nodes)
+      const domTexts: Text[] = [];
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let curNode = walker.nextNode();
+      while (curNode) {
+        const textNode = curNode as Text;
+        if (textNode.data.length > 0) {
+          let blocked = false;
+          let parent = textNode.parentElement;
+          while (parent && parent !== el) {
+            if (parent.getAttribute('contenteditable') === 'false') {
+              blocked = true;
+              break;
+            }
+            parent = parent.parentElement;
+          }
+          if (!blocked) {
+            domTexts.push(textNode);
+          }
+        }
+        curNode = walker.nextNode();
+      }
+      if (domTexts.length === 0) return undefined;
+
+      // Align DOM Text nodes with ProseMirror text runs into contiguous addressable segments
+      const segments: Array<{
+        domNode: Text;
+        domOffset: number;
+        charStart: number;
+        length: number;
+        pmStart: number;
+      }> = [];
+      let domIdx = 0;
+      let domOff = 0;
+      let runIdx = 0;
+      let runOff = 0;
+      let charCursor = 0;
+
+      while (domIdx < domTexts.length && runIdx < pmRuns.length) {
+        const domText = domTexts[domIdx];
+        const run = pmRuns[runIdx];
+        const availDom = domText.data.length - domOff;
+        const availRun = run.length - runOff;
+        const take = Math.min(availDom, availRun);
+        if (take > 0) {
+          segments.push({
+            domNode: domText,
+            domOffset: domOff,
+            charStart: charCursor,
+            length: take,
+            pmStart: run.pmStart + runOff,
+          });
+          charCursor += take;
+          domOff += take;
+          runOff += take;
+        }
+        if (domOff >= domText.data.length) {
+          domIdx += 1;
+          domOff = 0;
+        }
+        if (runOff >= run.length) {
+          runIdx += 1;
+          runOff = 0;
+        }
+      }
+
+      const totalChars = charCursor;
+      if (totalChars < 2 || segments.length === 0) return undefined;
+
+      const range = document.createRange();
+      const locateChar = (charIdx: number): { top: number; pmPos: number } | null => {
+        let lo = 0;
+        let hi = segments.length - 1;
+        let seg = segments[0];
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const candidate = segments[mid];
+          if (charIdx < candidate.charStart) {
+            hi = mid - 1;
+          } else if (charIdx >= candidate.charStart + candidate.length) {
+            lo = mid + 1;
+          } else {
+            seg = candidate;
+            break;
+          }
+        }
+        const delta = charIdx - seg.charStart;
+        if (delta < 0 || delta >= seg.length) return null;
         try {
-          const coords = editor.view.coordsAtPos(pos, 1);
-          return Number.isFinite(coords.top) ? coords.top : null;
+          range.setStart(seg.domNode, seg.domOffset + delta);
+          range.setEnd(seg.domNode, seg.domOffset + delta + 1);
+          const rects = range.getClientRects();
+          const r = rects.length > 0 ? rects[0] : range.getBoundingClientRect();
+          if (!r || !Number.isFinite(r.top) || (r.width === 0 && r.height === 0)) return null;
+          return { top: r.top, pmPos: seg.pmStart + delta };
         } catch {
           return null;
         }
       };
 
-      const firstTop = getTop(contentStart);
-      if (firstTop === null) return undefined;
+      // Find first measurable character on line 0
+      let firstCharIdx = 0;
+      let firstLoc = locateChar(0);
+      while (!firstLoc && firstCharIdx < totalChars - 1) {
+        firstCharIdx += 1;
+        firstLoc = locateChar(firstCharIdx);
+      }
+      if (!firstLoc) return undefined;
 
       const lineStarts: Array<{ startPos: number; top: number }> = [
-        { startPos: contentStart, top: firstTop },
+        { startPos: firstLoc.pmPos, top: firstLoc.top },
       ];
       const lineJumpThreshold = Math.max(8, computedLineHeight * 0.45);
-
-      let currentPos = contentStart;
-      let currentTop = firstTop;
+      let currentCharIdx = firstCharIdx;
+      let currentTop = firstLoc.top;
       const maxLines = 400;
 
-      while (currentPos < lastCharPos && lineStarts.length < maxLines) {
-        let lo = currentPos + 1;
-        let hi = lastCharPos;
-        let nextLinePos = -1;
-        let nextLineTop = currentTop;
+      while (currentCharIdx < totalChars - 1 && lineStarts.length < maxLines) {
+        let lo = currentCharIdx + 1;
+        let hi = totalChars - 1;
+        let nextIdx = -1;
+        let nextLoc: { top: number; pmPos: number } | null = null;
 
         while (lo <= hi) {
           const mid = (lo + hi) >> 1;
-          const midTop = getTop(mid);
-          if (midTop !== null && midTop >= currentTop + lineJumpThreshold) {
-            nextLinePos = mid;
-            nextLineTop = midTop;
+          const loc = locateChar(mid);
+          if (loc && loc.top >= currentTop + lineJumpThreshold) {
+            nextIdx = mid;
+            nextLoc = loc;
             hi = mid - 1;
           } else {
             lo = mid + 1;
           }
         }
 
-        if (nextLinePos === -1) break;
-        lineStarts.push({ startPos: nextLinePos, top: nextLineTop });
-        currentPos = nextLinePos;
-        currentTop = nextLineTop;
+        if (nextIdx === -1 || !nextLoc) break;
+        lineStarts.push({ startPos: nextLoc.pmPos, top: nextLoc.top });
+        currentCharIdx = nextIdx;
+        currentTop = nextLoc.top;
       }
 
       if (lineStarts.length < 2) return undefined;
 
-      // Convert glyph-box tops into exact telescoping line-box heights whose sum === domRect.height
-      const halfLead = Math.max(0, firstTop - (domRect.top + paddingTop));
+      const halfLead = Math.max(0, firstLoc.top - (elRect.top + paddingTop));
       const boxTops = lineStarts.map((line, idx) =>
-        idx === 0 ? domRect.top : Math.max(domRect.top, line.top - halfLead)
+        idx === 0 ? elRect.top : Math.max(elRect.top, line.top - halfLead)
       );
 
       return lineStarts.map((line, idx) => {
-        const nextEdge = idx < boxTops.length - 1 ? boxTops[idx + 1] : domRect.bottom;
-        const height = Math.max(1, nextEdge - boxTops[idx]);
-        return { startPos: line.startPos, height };
+        const nextEdge = idx < boxTops.length - 1 ? boxTops[idx + 1] : elRect.bottom;
+        return {
+          startPos: line.startPos,
+          height: Math.max(1, nextEdge - boxTops[idx]),
+        };
       });
     };
 
     const measurePagination = () => {
       if (editor.isDestroyed) return;
-      const blocks: FlowMeasuredBlock[] = [];
-
-      // Temporarily hide existing auto-break widgets synchronously within this rAF turn
-      // so every paragraph's intrinsic height and natural line wrapping are measured with zero feedback loop
       const pmRoot = editor.view.dom;
-      const existingSpacers = Array.from(
-        pmRoot.querySelectorAll<HTMLElement>('.pw-auto-page-break-spacer')
+      const layout = getPageLayoutPx(activePageSetup);
+      const contentHeightPx = Math.max(
+        180,
+        layout.minHeightPx - layout.paddingTopPx - layout.paddingBottomPx
       );
-      for (const spacer of existingSpacers) {
-        spacer.style.display = 'none';
-      }
 
-      try {
-        editor.state.doc.forEach((node, offset) => {
-          const isManualBreak = node.type.name === 'pageBreak';
-          if (isManualBreak) {
-            blocks.push({
-              pos: offset,
-              nodeSize: node.nodeSize,
-              height: 0,
-              marginTop: 0,
-              marginBottom: 0,
-              isManualBreak: true,
-            });
-            return;
-          }
-          const dom = editor.view.nodeDOM(offset);
-          if (!dom || !(dom instanceof HTMLElement)) return;
-          const rect = dom.getBoundingClientRect();
-          const cs = window.getComputedStyle(dom);
+      const blocks: FlowMeasuredBlock[] = [];
+      let approxUsed = 0;
+      let approxPrevMb = 0;
+      let approxHasContent = false;
+      let prevWasHeadingNearBottom = false;
 
-          const textStyle = typeof node.attrs.textStyle === 'string' ? node.attrs.textStyle : 'body';
-          const isHeading =
-            node.type.name === 'heading' ||
-            (node.type.name === 'paragraph' && (textStyle === 'title' || textStyle === 'subtitle'));
-          const splittable =
-            node.type.name === 'paragraph' &&
-            textStyle !== 'title' &&
-            textStyle !== 'subtitle' &&
-            textStyle !== 'callout' &&
-            node.textContent.trim().length > 0;
-
-          const lines = splittable
-            ? measureParagraphVisualLines(dom, rect, cs, offset, node.nodeSize)
-            : undefined;
-
-          const inlineExtraLeftPx = splittable
-            ? (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.paddingLeft) || 0)
-            : 0;
-          const inlineExtraRightPx = splittable
-            ? (parseFloat(cs.marginRight) || 0) + (parseFloat(cs.paddingRight) || 0)
-            : 0;
-
+      editor.state.doc.forEach((node, offset) => {
+        const isManualBreak = node.type.name === 'pageBreak';
+        if (isManualBreak) {
           blocks.push({
             pos: offset,
             nodeSize: node.nodeSize,
-            height: rect.height,
-            marginTop: parseFloat(cs.marginTop) || 0,
-            marginBottom: parseFloat(cs.marginBottom) || 0,
-            isManualBreak: false,
-            isHeading,
-            splittable: Boolean(lines && lines.length >= 2),
-            lines,
-            inlineExtraLeftPx,
-            inlineExtraRightPx,
+            height: 0,
+            marginTop: 0,
+            marginBottom: 0,
+            isManualBreak: true,
           });
-        });
-      } finally {
-        for (const spacer of existingSpacers) {
-          spacer.style.display = '';
+          approxUsed = 0;
+          approxPrevMb = 0;
+          approxHasContent = false;
+          prevWasHeadingNearBottom = false;
+          return;
         }
-      }
+
+        const dom = editor.view.nodeDOM(offset);
+        if (!dom || !(dom instanceof HTMLElement)) return;
+        const cs = window.getComputedStyle(dom);
+        const marginTop = parseFloat(cs.marginTop) || 0;
+        const marginBottom = parseFloat(cs.marginBottom) || 0;
+
+        const textStyle = typeof node.attrs.textStyle === 'string' ? node.attrs.textStyle : 'body';
+        const isHeading =
+          node.type.name === 'heading' ||
+          (node.type.name === 'paragraph' && (textStyle === 'title' || textStyle === 'subtitle'));
+        const isSplittableCandidate =
+          node.type.name === 'paragraph' &&
+          textStyle !== 'title' &&
+          textStyle !== 'subtitle' &&
+          textStyle !== 'callout' &&
+          node.textContent.trim().length > 0;
+
+        const hasInlineSpacer = Boolean(dom.querySelector('.pw-auto-page-break-spacer'));
+        let intrinsicHeight = 0;
+        let lines: Array<{ startPos: number; height: number }> | undefined;
+
+        if (hasInlineSpacer && isSplittableCandidate) {
+          // Measure pure unsplit height & visual lines in an off-screen mirror without touching .ProseMirror
+          const mirror = getMeasureMirror(pmRoot);
+          const clone = dom.cloneNode(true) as HTMLElement;
+          clone.querySelectorAll('.pw-auto-page-break-spacer').forEach((sp) => sp.remove());
+          mirror.innerHTML = '';
+          mirror.appendChild(clone);
+          const cloneRect = clone.getBoundingClientRect();
+          intrinsicHeight = cloneRect.height;
+          lines = measureElementVisualLines(clone, cloneRect, cs, node, offset);
+          mirror.innerHTML = '';
+        } else {
+          const rect = dom.getBoundingClientRect();
+          intrinsicHeight = rect.height;
+
+          // Only run line-level measurement on multi-line paragraphs that approach/cross a page boundary
+          const approxGap = approxHasContent ? Math.max(approxPrevMb, marginTop) : 0;
+          const crossesBoundary =
+            approxUsed + approxGap + intrinsicHeight > contentHeightPx - 4 ||
+            intrinsicHeight > contentHeightPx - 4 ||
+            prevWasHeadingNearBottom;
+
+          if (isSplittableCandidate && crossesBoundary) {
+            lines = measureElementVisualLines(dom, rect, cs, node, offset);
+          }
+        }
+
+        const inlineExtraLeftPx = isSplittableCandidate
+          ? (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.paddingLeft) || 0)
+          : 0;
+        const inlineExtraRightPx = isSplittableCandidate
+          ? (parseFloat(cs.marginRight) || 0) + (parseFloat(cs.paddingRight) || 0)
+          : 0;
+
+        blocks.push({
+          pos: offset,
+          nodeSize: node.nodeSize,
+          height: intrinsicHeight,
+          marginTop,
+          marginBottom,
+          isManualBreak: false,
+          isHeading,
+          splittable: Boolean(lines && lines.length >= 2),
+          lines,
+          inlineExtraLeftPx,
+          inlineExtraRightPx,
+        });
+
+        // Advance fast approximate page cursor so we know which blocks sit near page breaks
+        const approxGap = approxHasContent ? Math.max(approxPrevMb, marginTop) : 0;
+        if (approxUsed + approxGap + intrinsicHeight > contentHeightPx) {
+          approxUsed = (approxUsed + approxGap + intrinsicHeight) % contentHeightPx;
+        } else {
+          approxUsed += approxGap + intrinsicHeight;
+        }
+        approxPrevMb = marginBottom;
+        approxHasContent = true;
+        prevWasHeadingNearBottom = isHeading && approxUsed > contentHeightPx * 0.72;
+      });
 
       const nextPlan = computeMarginAwarePagination(blocks, activePageSetup);
       if (!arePlansEqual(lastDispatchedPlanRef.current, nextPlan)) {
         lastDispatchedPlanRef.current = nextPlan;
         setPaginationPlan(nextPlan);
+
+        // Preserve main viewport scroll position across non-history decoration dispatch
+        const scrollEl = mainScrollRef.current;
+        const savedScrollTop = scrollEl ? scrollEl.scrollTop : null;
         editor.view.dispatch(
           editor.state.tr
             .setMeta(paginationPluginKey, { enabled: true, plan: nextPlan })
             .setMeta('addToHistory', false)
         );
+        if (scrollEl && savedScrollTop !== null && Math.abs(scrollEl.scrollTop - savedScrollTop) > 2) {
+          scrollEl.scrollTop = savedScrollTop;
+        }
       }
     };
 
-    const scheduleMeasure = () => {
+    const scheduleMeasureImmediate = () => {
+      if (typingDebounceId !== null) {
+        window.clearTimeout(typingDebounceId);
+        typingDebounceId = null;
+      }
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
@@ -1154,20 +1385,44 @@ export default function App() {
       });
     };
 
-    scheduleMeasure();
-    editor.on('update', scheduleMeasure);
+    const scheduleMeasureOnTyping = () => {
+      if (typingDebounceId !== null) window.clearTimeout(typingDebounceId);
+      typingDebounceId = window.setTimeout(() => {
+        typingDebounceId = null;
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          measurePagination();
+        });
+      }, 120);
+    };
+
+    scheduleMeasureImmediate();
+    editor.on('update', scheduleMeasureOnTyping);
 
     const pmEl = editorHostRef.current?.querySelector('.ProseMirror');
     let observer: ResizeObserver | null = null;
+    let lastObservedWidth = pmEl ? Math.round(pmEl.getBoundingClientRect().width) : 0;
     if (pmEl && typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(scheduleMeasure);
+      observer = new ResizeObserver((entries) => {
+        const w = Math.round(entries[0]?.contentRect?.width ?? 0);
+        if (w > 0 && Math.abs(w - lastObservedWidth) >= 2) {
+          lastObservedWidth = w;
+          scheduleMeasureImmediate();
+        }
+      });
       observer.observe(pmEl);
     }
 
     return () => {
+      if (typingDebounceId !== null) window.clearTimeout(typingDebounceId);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
-      editor.off('update', scheduleMeasure);
+      editor.off('update', scheduleMeasureOnTyping);
       observer?.disconnect();
+      if (measureMirrorEl && measureMirrorEl.parentNode) {
+        measureMirrorEl.parentNode.removeChild(measureMirrorEl);
+        measureMirrorEl = null;
+      }
     };
   }, [editor, printLayout, activePageSetup, fontChoice, activeDoc.id]);
 
@@ -3134,7 +3389,10 @@ export default function App() {
         )}
 
         {/* Primary Document Canvas */}
-        <main className="pw-print-container flex-1 min-w-0 overflow-y-auto px-4 sm:px-8 py-6">
+        <main
+          ref={mainScrollRef}
+          className="pw-print-container flex-1 min-w-0 overflow-y-auto px-4 sm:px-8 py-6"
+        >
           {printLayout && !focusMode && (
             <>
               {/* Non-printed document title strip sits above the margin ruler so Page 1 top margin is 100% exact */}
@@ -3411,6 +3669,19 @@ export default function App() {
           onClose={() => setSelectedIssueId(null)}
         />
       )}
+
+      {/* Persistent Background AI Model Download & Error Bar */}
+      <ModelDownloadBar
+        jobs={modelDownloadJobs}
+        onCancel={cancelModelDownloadJob}
+        onRetry={retryModelDownloadJob}
+        onDismiss={dismissModelDownloadJob}
+        onPullViaOllama={handlePullModelViaOllamaFromBar}
+        onOpenAiSettings={() => {
+          setSettingsInitialTab('ai');
+          setSettingsOpen(true);
+        }}
+      />
 
       {/* Bottom Writing Metrics Status Bar */}
       <StatusBar
