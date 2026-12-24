@@ -32,7 +32,7 @@ export interface ModelDownloadProgressEvent {
   downloadedBytes: number;
   totalBytes: number;
   percent: number;
-  status: 'downloading' | 'completed' | 'error';
+  status: 'connecting' | 'downloading' | 'completed' | 'error' | 'cancelled';
   message?: string;
 }
 
@@ -184,20 +184,42 @@ export async function downloadLocalModel(
   }
 
   let unlisten: (() => void) | undefined;
+  let lastEventAt = 0;
+
   if (bridge.listen && onProgress) {
     try {
       unlisten = await bridge.listen<ModelDownloadProgressEvent>(
         'embedded-model-download-progress',
         (event) => {
           if (event.payload?.fileName === entry.fileName) {
+            lastEventAt = Date.now();
             onProgress(event.payload);
           }
         }
       );
     } catch {
-      // event listener optional
+      // fallback polling below covers progress if event bridge is unavailable
     }
   }
+
+  // Belt-and-suspenders progress poller: guarantees live MB/%, speed, and ETA updates
+  // even if Tauri's global event listener is delayed or unavailable.
+  const pollTimer =
+    onProgress && typeof window !== 'undefined'
+      ? window.setInterval(() => {
+          if (Date.now() - lastEventAt < 750) return;
+          void bridge
+            .invoke<ModelDownloadProgressEvent | null>('get_local_download_progress', {
+              fileName: entry.fileName,
+            })
+            .then((progress) => {
+              if (progress && progress.fileName === entry.fileName) {
+                onProgress(progress);
+              }
+            })
+            .catch(() => null);
+        }, 500)
+      : null;
 
   try {
     const res = await bridge.invoke<{
@@ -225,8 +247,18 @@ export async function downloadLocalModel(
       downloadedAt: Date.now(),
     };
   } finally {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+    }
     unlisten?.();
   }
+}
+
+export async function cancelLocalModelDownload(fileName: string): Promise<void> {
+  if (!isSafeGgufFileName(fileName)) return;
+  const bridge = getTauriBridge();
+  if (!bridge) return;
+  await bridge.invoke('cancel_local_model_download', { fileName }).catch(() => null);
 }
 
 export async function deleteLocalModel(fileName: string): Promise<void> {

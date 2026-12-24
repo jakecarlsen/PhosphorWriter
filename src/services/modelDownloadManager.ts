@@ -10,7 +10,11 @@ import {
   type ModelDownloadJob,
 } from '../utils/modelDownloadLogic';
 import { isTauriRuntime } from './aiService';
-import { downloadLocalModel, updateLlamaEngine } from './embeddedAiService';
+import {
+  cancelLocalModelDownload,
+  downloadLocalModel,
+  updateLlamaEngine,
+} from './embeddedAiService';
 
 type SnapshotListener = () => void;
 type EmbeddedInstalledListener = (installed: InstalledLocalModel, entry: GemmaCatalogEntry) => void;
@@ -98,20 +102,32 @@ export function onEmbeddedEngineUpdated(listener: EngineUpdatedListener): () => 
   };
 }
 
+const cancelledJobIds = new Set<string>();
+
 export function dismissModelDownloadJob(jobId: string): void {
+  const existing = jobsSnapshot.find((j) => j.id === jobId);
   const controller = abortControllers.get(jobId);
   if (controller) {
     controller.abort();
     abortControllers.delete(jobId);
   }
+  if (existing?.kind === 'embedded-gguf' && isTauriRuntime()) {
+    cancelledJobIds.add(jobId);
+    void cancelLocalModelDownload(existing.targetName);
+  }
   removeJob(jobId);
 }
 
 export function cancelModelDownloadJob(jobId: string): void {
+  const existing = jobsSnapshot.find((j) => j.id === jobId);
   const controller = abortControllers.get(jobId);
   if (controller) {
     controller.abort();
     abortControllers.delete(jobId);
+  }
+  if (existing?.kind === 'embedded-gguf' && isTauriRuntime()) {
+    cancelledJobIds.add(jobId);
+    void cancelLocalModelDownload(existing.targetName);
   }
   removeJob(jobId);
 }
@@ -462,6 +478,8 @@ export function startEmbeddedModelDownload(entry: GemmaCatalogEntry): string {
     return existing.id;
   }
 
+  cancelledJobIds.delete(jobId);
+
   upsertJob({
     id: jobId,
     kind: 'embedded-gguf',
@@ -488,6 +506,7 @@ export function startEmbeddedModelDownload(entry: GemmaCatalogEntry): string {
 
     try {
       const installed = await downloadLocalModel(entry, (ev) => {
+        if (cancelledJobIds.has(jobId) || ev.status === 'cancelled') return;
         const ts = Date.now();
         const total = ev.totalBytes || entry.sizeBytes;
         const downloaded = ev.downloadedBytes || 0;
@@ -499,24 +518,40 @@ export function startEmbeddedModelDownload(entry: GemmaCatalogEntry): string {
           prevSpeed = metrics.speedBytesPerSec;
         }
 
+        const nextStatus =
+          ev.status === 'error'
+            ? 'error'
+            : ev.status === 'completed'
+              ? 'completed'
+              : ev.status === 'connecting' && downloaded === 0
+                ? 'connecting'
+                : 'downloading';
+
         patchJob(jobId, (prev) => ({
           ...prev,
-          status: ev.status === 'error' ? 'error' : ev.status === 'completed' ? 'completed' : 'downloading',
+          status: nextStatus,
           stageLabel:
-            ev.status === 'completed'
+            nextStatus === 'completed'
               ? 'Ready to use'
-              : ev.status === 'error'
+              : nextStatus === 'error'
                 ? 'Download failed'
-                : 'Downloading weights…',
+                : nextStatus === 'connecting'
+                  ? 'Connecting to Hugging Face…'
+                  : 'Downloading weights…',
           downloadedBytes: downloaded,
           totalBytes: total,
           percent: ev.percent,
-          speedBytesPerSec: ev.status === 'downloading' ? metrics.speedBytesPerSec : null,
-          etaSeconds: ev.status === 'downloading' ? metrics.etaSeconds : null,
-          error: ev.status === 'error' ? ev.message || prev.error : undefined,
+          speedBytesPerSec: nextStatus === 'downloading' ? metrics.speedBytesPerSec : null,
+          etaSeconds: nextStatus === 'downloading' ? metrics.etaSeconds : null,
+          error: nextStatus === 'error' ? ev.message || prev.error : undefined,
           updatedAt: ts,
         }));
       });
+
+      if (cancelledJobIds.has(jobId)) {
+        cancelledJobIds.delete(jobId);
+        return;
+      }
 
       patchJob(jobId, (prev) => ({
         ...prev,
@@ -536,7 +571,16 @@ export function startEmbeddedModelDownload(entry: GemmaCatalogEntry): string {
         cb(installed, entry);
       }
     } catch (err) {
+      if (cancelledJobIds.has(jobId)) {
+        cancelledJobIds.delete(jobId);
+        removeJob(jobId);
+        return;
+      }
       const rawMsg = err instanceof Error ? err.message : 'Download failed.';
+      if (/cancelled/i.test(rawMsg)) {
+        removeJob(jobId);
+        return;
+      }
       const classified = classifyDownloadError(rawMsg, {
         kind: 'embedded-gguf',
         isTauri: isTauriRuntime(),

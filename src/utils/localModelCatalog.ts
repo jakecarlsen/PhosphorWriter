@@ -75,10 +75,10 @@ export const CURATED_GEMMA_CATALOG: GemmaCatalogEntry[] = [
     fileName: 'gemma-4-E4B-it-Q4_K_M.gguf',
     downloadUrl:
       'https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf',
-    sizeBytes: 3_150_000_000,
+    sizeBytes: 4_977_171_584,
     revision: 'main-2026-04',
     lastModified: '2026-04-02T00:00:00Z',
-    notes: 'Fast real-time spelling & grammar proofreader (~3.1 GB on disk, ideal for 16–18 GB Macs).',
+    notes: 'Fast real-time spelling & grammar proofreader (~5.0 GB on disk, ideal for 16–18 GB Macs).',
   },
   {
     id: 'gemma-4-12b-q4_k_m',
@@ -93,10 +93,10 @@ export const CURATED_GEMMA_CATALOG: GemmaCatalogEntry[] = [
     fileName: 'gemma-4-12b-it-Q4_K_M.gguf',
     downloadUrl:
       'https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-Q4_K_M.gguf',
-    sizeBytes: 7_400_000_000,
+    sizeBytes: 7_121_861_440,
     revision: 'main-2026-04',
     lastModified: '2026-04-02T00:00:00Z',
-    notes: 'High-craft prose rewriting & editorial feedback (~7.4 GB on disk, auto-swaps cleanly on 16–18 GB Macs).',
+    notes: 'High-craft prose rewriting & editorial feedback (~7.1 GB on disk, auto-swaps cleanly on 16–18 GB Macs).',
   },
   {
     id: 'gemma-4-e2b-q4_k_m',
@@ -111,10 +111,10 @@ export const CURATED_GEMMA_CATALOG: GemmaCatalogEntry[] = [
     fileName: 'gemma-4-E2B-it-Q4_K_M.gguf',
     downloadUrl:
       'https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf',
-    sizeBytes: 1_950_000_000,
+    sizeBytes: 3_106_738_272,
     revision: 'main-2026-04',
     lastModified: '2026-04-02T00:00:00Z',
-    notes: 'Ultra-light battery-friendly proofreader (~1.9 GB).',
+    notes: 'Ultra-light battery-friendly proofreader (~3.1 GB on disk).',
   },
 ];
 

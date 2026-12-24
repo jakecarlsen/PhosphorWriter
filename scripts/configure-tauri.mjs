@@ -24,6 +24,7 @@ conf.build = {
   beforeBuildCommand: 'npm run build',
 };
 conf.app = conf.app || {};
+conf.app.withGlobalTauri = true;
 conf.app.security = { ...(conf.app.security || {}), csp: null };
 conf.app.windows = [
   {
@@ -84,7 +85,9 @@ if (!cargoToml.includes('tauri-plugin-dialog')) {
 //    - Native multi-monitor detached panels (WebviewWindowBuilder)
 //    - Zero-Ollama Embedded Local AI engine (llama-server manager + GGUF downloader + engine updater)
 const libRs = `use serde::Serialize;
+use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -156,6 +159,71 @@ struct StartedEnginePayload {
 struct UpdatedEnginePayload {
     engine_path: String,
     engine_version: String,
+}
+
+struct ActiveDownloadEntry {
+    progress: DownloadProgressPayload,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+struct ActiveDownloadsHandle(Mutex<HashMap<String, ActiveDownloadEntry>>);
+
+impl ActiveDownloadsHandle {
+    fn new() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+
+    fn start(&self, file_name: &str, total_bytes: u64) -> Arc<AtomicBool> {
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(
+                file_name.to_string(),
+                ActiveDownloadEntry {
+                    progress: DownloadProgressPayload {
+                        file_name: file_name.to_string(),
+                        downloaded_bytes: 0,
+                        total_bytes,
+                        percent: 0,
+                        status: "connecting".to_string(),
+                        message: None,
+                    },
+                    cancel_flag: Arc::clone(&cancel_flag),
+                },
+            );
+        }
+        cancel_flag
+    }
+
+    fn update(&self, payload: &DownloadProgressPayload) {
+        if let Ok(mut map) = self.0.lock() {
+            if let Some(entry) = map.get_mut(&payload.file_name) {
+                entry.progress = payload.clone();
+            }
+        }
+    }
+
+    fn get(&self, file_name: &str) -> Option<DownloadProgressPayload> {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|map| map.get(file_name).map(|e| e.progress.clone()))
+    }
+
+    fn cancel(&self, file_name: &str) -> bool {
+        if let Ok(map) = self.0.lock() {
+            if let Some(entry) = map.get(file_name) {
+                entry.cancel_flag.store(true, Ordering::Relaxed);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn remove(&self, file_name: &str) {
+        if let Ok(mut map) = self.0.lock() {
+            map.remove(file_name);
+        }
+    }
 }
 
 struct ManagedLlamaState {
@@ -639,6 +707,52 @@ async fn pick_local_gguf_model(
     }))
 }
 
+fn probe_remote_content_length(url: &str) -> Option<u64> {
+    let out = Command::new("curl")
+        .args(["-sI", "--connect-timeout", "5", "--max-time", "6", url])
+        .output()
+        .ok()?;
+    let headers = String::from_utf8_lossy(&out.stdout);
+    let mut linked_size: Option<u64> = None;
+    let mut content_len: Option<u64> = None;
+    for line in headers.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("x-linked-size:") {
+            if let Ok(val) = rest.trim().parse::<u64>() {
+                if val > 0 {
+                    linked_size = Some(val);
+                }
+            }
+        } else if let Some(rest) = lower.strip_prefix("content-length:") {
+            if let Ok(val) = rest.trim().parse::<u64>() {
+                if val > 100_000 {
+                    content_len = Some(val);
+                }
+            }
+        }
+    }
+    linked_size.or(content_len)
+}
+
+#[tauri::command]
+fn get_local_download_progress(
+    downloads: tauri::State<'_, ActiveDownloadsHandle>,
+    file_name: String,
+) -> Option<DownloadProgressPayload> {
+    downloads.get(&file_name)
+}
+
+#[tauri::command]
+fn cancel_local_model_download(
+    downloads: tauri::State<'_, ActiveDownloadsHandle>,
+    file_name: String,
+) -> Result<bool, String> {
+    if !is_safe_gguf_filename(&file_name) {
+        return Err("Invalid GGUF model filename.".to_string());
+    }
+    Ok(downloads.cancel(&file_name))
+}
+
 #[tauri::command]
 async fn download_local_model(
     app: tauri::AppHandle,
@@ -663,85 +777,164 @@ async fn download_local_model(
     let final_clone = final_path.clone();
 
     tauri::async_runtime::spawn_blocking(move || -> Result<LocalGgufFilePayload, String> {
-        let done = Arc::new(AtomicBool::new(false));
-        let done_poller = Arc::clone(&done);
-        let poller_path = tmp_clone.clone();
-        let poller_app = app_clone.clone();
-        let poller_name = file_name_clone.clone();
+        let cancel_flag = app_clone
+            .try_state::<ActiveDownloadsHandle>()
+            .map(|h| h.start(&file_name_clone, expected_bytes))
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
 
-        let poller = std::thread::spawn(move || {
-            while !done_poller.load(Ordering::Relaxed) {
-                let bytes = fs::metadata(&poller_path).map(|m| m.len()).unwrap_or(0);
-                let pct = if expected_bytes > 0 {
-                    ((bytes.saturating_mul(100)) / expected_bytes).min(99) as u8
-                } else {
-                    0
-                };
-                let _ = poller_app.emit(
-                    "embedded-model-download-progress",
-                    DownloadProgressPayload {
-                        file_name: poller_name.clone(),
-                        downloaded_bytes: bytes,
-                        total_bytes: expected_bytes,
-                        percent: pct,
-                        status: "downloading".to_string(),
-                        message: None,
-                    },
-                );
-                std::thread::sleep(Duration::from_millis(450));
+        let publish = |payload: DownloadProgressPayload| {
+            if let Some(h) = app_clone.try_state::<ActiveDownloadsHandle>() {
+                h.update(&payload);
             }
+            let _ = app_clone.emit("embedded-model-download-progress", payload);
+        };
+
+        publish(DownloadProgressPayload {
+            file_name: file_name_clone.clone(),
+            downloaded_bytes: 0,
+            total_bytes: expected_bytes,
+            percent: 0,
+            status: "connecting".to_string(),
+            message: None,
         });
 
-        let output = Command::new("curl")
-            .args(["-fL", "--retry", "2", "--silent", "--show-error", "-o"])
+        let total_bytes = probe_remote_content_length(&url).unwrap_or(expected_bytes);
+
+        if cancel_flag.load(Ordering::Relaxed) {
+            if let Some(h) = app_clone.try_state::<ActiveDownloadsHandle>() {
+                h.remove(&file_name_clone);
+            }
+            return Err("Download cancelled.".to_string());
+        }
+
+        let _ = fs::remove_file(&tmp_clone);
+
+        let mut child = Command::new("curl")
+            .args([
+                "-fL",
+                "--connect-timeout",
+                "20",
+                "--speed-limit",
+                "1024",
+                "--speed-time",
+                "45",
+                "--retry",
+                "2",
+                "--silent",
+                "--show-error",
+                "-o",
+            ])
             .arg(&tmp_clone)
             .arg(&url)
-            .output()
-            .map_err(|e| format!("Failed to start curl download: {}", e))?;
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                if let Some(h) = app_clone.try_state::<ActiveDownloadsHandle>() {
+                    h.remove(&file_name_clone);
+                }
+                format!("Failed to start curl download: {}", e)
+            })?;
 
-        done.store(true, Ordering::Relaxed);
-        let _ = poller.join();
+        let exit_status = loop {
+            if cancel_flag.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(&tmp_clone);
+                publish(DownloadProgressPayload {
+                    file_name: file_name_clone.clone(),
+                    downloaded_bytes: 0,
+                    total_bytes,
+                    percent: 0,
+                    status: "cancelled".to_string(),
+                    message: Some("Download cancelled.".to_string()),
+                });
+                if let Some(h) = app_clone.try_state::<ActiveDownloadsHandle>() {
+                    h.remove(&file_name_clone);
+                }
+                return Err("Download cancelled.".to_string());
+            }
 
-        if !output.status.success() {
+            let bytes = fs::metadata(&tmp_clone).map(|m| m.len()).unwrap_or(0);
+            let effective_total = total_bytes.max(bytes);
+            let pct = if effective_total > 0 {
+                ((bytes.saturating_mul(100)) / effective_total).min(99) as u8
+            } else {
+                0
+            };
+
+            publish(DownloadProgressPayload {
+                file_name: file_name_clone.clone(),
+                downloaded_bytes: bytes,
+                total_bytes: effective_total,
+                percent: pct,
+                status: if bytes > 0 {
+                    "downloading".to_string()
+                } else {
+                    "connecting".to_string()
+                },
+                message: None,
+            });
+
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => std::thread::sleep(Duration::from_millis(350)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = fs::remove_file(&tmp_clone);
+                    if let Some(h) = app_clone.try_state::<ActiveDownloadsHandle>() {
+                        h.remove(&file_name_clone);
+                    }
+                    return Err(format!("Download process error: {}", e));
+                }
+            }
+        };
+
+        let mut stderr_text = String::new();
+        if let Some(mut err_pipe) = child.stderr.take() {
+            let _ = err_pipe.read_to_string(&mut stderr_text);
+        }
+
+        if !exit_status.success() {
             let _ = fs::remove_file(&tmp_clone);
-            let stderr_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            let detail = if !stderr_text.is_empty() {
-                stderr_text
+            let trimmed = stderr_text.trim().to_string();
+            let detail = if !trimmed.is_empty() {
+                trimmed
             } else {
                 format!(
                     "Download failed (curl exit {}). Check internet connection or Hugging Face availability.",
-                    output.status
+                    exit_status
                 )
             };
-            let _ = app_clone.emit(
-                "embedded-model-download-progress",
-                DownloadProgressPayload {
-                    file_name: file_name_clone.clone(),
-                    downloaded_bytes: 0,
-                    total_bytes: expected_bytes,
-                    percent: 0,
-                    status: "error".to_string(),
-                    message: Some(detail.clone()),
-                },
-            );
+            publish(DownloadProgressPayload {
+                file_name: file_name_clone.clone(),
+                downloaded_bytes: 0,
+                total_bytes,
+                percent: 0,
+                status: "error".to_string(),
+                message: Some(detail.clone()),
+            });
+            if let Some(h) = app_clone.try_state::<ActiveDownloadsHandle>() {
+                h.remove(&file_name_clone);
+            }
             return Err(detail);
         }
 
         fs::rename(&tmp_clone, &final_clone)
             .map_err(|e| format!("Failed to finalize model file: {}", e))?;
-        let final_size = fs::metadata(&final_clone).map(|m| m.len()).unwrap_or(expected_bytes);
+        let final_size = fs::metadata(&final_clone).map(|m| m.len()).unwrap_or(total_bytes);
 
-        let _ = app_clone.emit(
-            "embedded-model-download-progress",
-            DownloadProgressPayload {
-                file_name: file_name_clone.clone(),
-                downloaded_bytes: final_size,
-                total_bytes: final_size,
-                percent: 100,
-                status: "completed".to_string(),
-                message: None,
-            },
-        );
+        publish(DownloadProgressPayload {
+            file_name: file_name_clone.clone(),
+            downloaded_bytes: final_size,
+            total_bytes: final_size,
+            percent: 100,
+            status: "completed".to_string(),
+            message: None,
+        });
+        if let Some(h) = app_clone.try_state::<ActiveDownloadsHandle>() {
+            h.remove(&file_name_clone);
+        }
 
         Ok(LocalGgufFilePayload {
             file_name: file_name_clone,
@@ -1003,6 +1196,7 @@ fn stop_embedded_server(server: tauri::State<'_, EmbeddedServerHandle>) -> Resul
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(EmbeddedServerHandle::new())
+        .manage(ActiveDownloadsHandle::new())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             pick_open_document,
@@ -1014,6 +1208,8 @@ pub fn run() {
             get_embedded_ai_status,
             pick_local_gguf_model,
             download_local_model,
+            get_local_download_progress,
+            cancel_local_model_download,
             delete_local_model,
             update_llama_engine,
             start_embedded_model,
